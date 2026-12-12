@@ -59,6 +59,7 @@ out/
 *.tsbuildinfo
 
 # Editor & OS files
+.idea/
 .DS_Store
 Thumbs.db
 .vscode/settings.json
