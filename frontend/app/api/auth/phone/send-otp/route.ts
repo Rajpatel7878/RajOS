@@ -1,65 +1,35 @@
-﻿import { NextResponse } from "next/server";
-
-// Global OTP memory store for Next.js runtime
-declare global {
-  var __rajos_otp_store: Map<string, { code: string; expiresAt: number; attempts: number }> | undefined;
-}
-
-const otpStore = globalThis.__rajos_otp_store ?? new Map<string, { code: string; expiresAt: number; attempts: number }>();
-globalThis.__rajos_otp_store = otpStore;
+import { NextResponse } from "next/server";
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
+// OTPs are generated and delivered by the FastAPI backend so that a real SMS is
+// sent to the number. There is deliberately no local/fake code generation here.
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const rawPhone = String(body.phone || "").trim();
+    const phone = String(body.phone || "").trim();
+    const region = body.region ? String(body.region).trim().toUpperCase() : undefined;
 
-    if (!rawPhone) {
+    if (!phone) {
       return NextResponse.json({ detail: "Phone number is required" }, { status: 400 });
     }
 
-    // Standardize phone format
-    let clean = rawPhone.replace(/[^\d+]/g, "");
-    if (!clean.startsWith("+")) {
-      if (clean.length === 10) clean = "+91" + clean;
-      else if (clean.startsWith("91") && clean.length === 12) clean = "+" + clean;
-      else clean = "+91" + clean;
+    const backendRes = await fetch(`${BACKEND_URL}/auth/phone/send-otp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone, region }),
+      signal: AbortSignal.timeout(20000),
+    }).catch(() => null);
+
+    if (!backendRes) {
+      return NextResponse.json(
+        { detail: "Verification service is unavailable. Please try again shortly." },
+        { status: 503 }
+      );
     }
 
-    // 1. Attempt to delegate to FastAPI backend if running
-    try {
-      const backendRes = await fetch(`${BACKEND_URL}/auth/phone/send-otp`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: clean }),
-        signal: AbortSignal.timeout(3000),
-      });
-
-      if (backendRes.ok) {
-        const data = await backendRes.json();
-        return NextResponse.json(data);
-      }
-    } catch {
-      // Backend offline or unreachable — seamlessly fall through to Next.js handler
-    }
-
-    // 2. Next.js Autonomous OTP Generation
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    const expiresAt = Date.now() + 5 * 60 * 1000; // 5 minutes
-
-    otpStore.set(clean, { code, expiresAt, attempts: 0 });
-
-    console.log(`[RajOS Next.js OTP] Generated code for ${clean}: ${code}`);
-
-    return NextResponse.json({
-      status: "success",
-      message: `Verification code sent to ${clean}`,
-      phone: clean,
-      expires_in: 300,
-      sms_dispatched: false,
-      dev_otp: code,
-    });
+    const data = await backendRes.json().catch(() => ({}));
+    return NextResponse.json(data, { status: backendRes.status });
   } catch (err) {
     console.error("send-otp route error:", err);
     return NextResponse.json(

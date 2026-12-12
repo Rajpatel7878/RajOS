@@ -132,7 +132,7 @@ export default function LandingPage() {
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-background text-foreground">
       {/* 3D Ambient Backdrop */}
-      <GradientMesh className="pointer-events-none fixed inset-0 z-0" />
+      <GradientMesh key="gradient-mesh-home" className="pointer-events-none fixed inset-0 z-0" />
       <NeuralBackground key="neural-background" className="pointer-events-none fixed inset-0 z-0 opacity-40" />
       <div className="pointer-events-none fixed inset-0 z-0 bg-gradient-to-b from-transparent via-background/60 to-background" />
 

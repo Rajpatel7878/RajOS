@@ -65,7 +65,7 @@ export function AppShell({
   return (
     <div className="relative flex h-screen w-screen overflow-hidden bg-background text-foreground">
       {/* Layered 3D background */}
-      <GradientMesh className="pointer-events-none fixed inset-0 z-0" />
+      <GradientMesh key="gradient-mesh-shell" className="pointer-events-none fixed inset-0 z-0" />
 
       {/* Depth gradient overlay */}
       <div className="pointer-events-none fixed inset-0 z-0 bg-gradient-to-b from-transparent via-transparent to-black/50" />

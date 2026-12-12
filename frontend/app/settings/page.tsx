@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { motion } from 'framer-motion';
 import {
   User,
@@ -20,6 +21,12 @@ import {
   Globe,
   Zap,
   BrainCircuit,
+  MessageSquare,
+  PhoneCall,
+  Layers,
+  Loader2,
+  AlertCircle,
+  Smartphone,
 } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import { GlassCard } from '@/components/glass-card';
@@ -31,9 +38,16 @@ import { Label } from '@/components/ui/label';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { cn } from '@/lib/utils';
 import { llmModels } from '@/lib/data';
+import {
+  fetchDigestPreferences,
+  saveDigestPreferences,
+  type DigestChannel,
+  type DigestPreferences,
+} from '@/services/api/auth';
 
 const sections = [
   { id: 'profile', label: 'Profile', icon: User },
+  { id: 'delivery', label: 'Task Delivery', icon: PhoneCall },
   { id: 'models', label: 'AI Models', icon: Cpu },
   { id: 'api-keys', label: 'API Keys', icon: Key },
   { id: 'security', label: 'Security', icon: Shield },
@@ -54,7 +68,53 @@ export default function SettingsPage() {
   });
   const [defaultModel, setDefaultModel] = useState('claude35');
 
+  // Daily task delivery (real backend preference: on/off + SMS/call channel)
+  const [digest, setDigest] = useState<DigestPreferences | null>(null);
+  const [digestLoading, setDigestLoading] = useState(true);
+  const [digestSaving, setDigestSaving] = useState(false);
+  const [digestError, setDigestError] = useState<string | null>(null);
+  const [digestSaved, setDigestSaved] = useState(false);
+
   const toggleKey = (id: string) => setShowKeys((p) => ({ ...p, [id]: !p[id] }));
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchDigestPreferences()
+      .then((data) => {
+        if (!cancelled) setDigest(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDigestError(err instanceof Error ? err.message : 'Failed to load delivery settings');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDigestLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const persistDigest = async (patch: { enabled?: boolean; channel?: DigestChannel }) => {
+    if (!digest || digestSaving) return;
+    const previous = digest;
+    const next = { ...digest, ...patch };
+    setDigest(next);
+    setDigestSaving(true);
+    setDigestError(null);
+    setDigestSaved(false);
+    try {
+      const saved = await saveDigestPreferences({ enabled: next.enabled, channel: next.channel });
+      setDigest(saved);
+      setDigestSaved(true);
+    } catch (err) {
+      setDigest(previous);
+      setDigestError(err instanceof Error ? err.message : 'Failed to save delivery settings');
+    } finally {
+      setDigestSaving(false);
+    }
+  };
 
   return (
     <AppShell>
@@ -140,6 +200,110 @@ export default function SettingsPage() {
                 </div>
               </GlassCard>
             </>
+          )}
+
+          {/* Daily task delivery */}
+          {activeSection === 'delivery' && (
+            <GlassCard hover={false} className="p-6">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h3 className="mb-1 font-semibold text-white">Daily Task Delivery</h3>
+                  <p className="text-sm text-muted-foreground">
+                    Get today&apos;s tasks every morning by SMS, an automated voice call, or both.
+                  </p>
+                </div>
+                {digest?.phone && (
+                  <Badge variant="outline" className="shrink-0 border-sky-400/30 bg-sky-400/10 text-sky-300">
+                    <Smartphone className="mr-1 h-3 w-3" /> {digest.phone}
+                  </Badge>
+                )}
+              </div>
+
+              {digestLoading ? (
+                <div className="mt-6 flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin text-sky-400" /> Loading your delivery settings…
+                </div>
+              ) : !digest ? (
+                <div className="mt-6 flex items-start gap-2 rounded-xl border border-red-400/20 bg-red-500/5 p-4">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                  <p className="text-xs text-red-200">{digestError || 'Could not load delivery settings.'}</p>
+                </div>
+              ) : (
+                <>
+                  {!digest.phone && (
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/20 bg-amber-400/5 p-4">
+                      <p className="flex items-center gap-2 text-xs text-amber-200">
+                        <AlertCircle className="h-4 w-4 shrink-0" />
+                        No phone number connected — daily delivery needs a verified number.
+                      </p>
+                      <Link href="/auth/phone-link">
+                        <Button size="sm" variant="outline" className="border-amber-400/30 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20 hover:text-white">
+                          Connect number
+                        </Button>
+                      </Link>
+                    </div>
+                  )}
+
+                  <div className="mt-5 flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+                    <div className="flex items-center gap-3">
+                      <Bell className="h-4 w-4 text-sky-400" />
+                      <div>
+                        <p className="text-sm font-medium text-white">Daily SMS &amp; call delivery</p>
+                        <p className="text-xs text-muted-foreground">
+                          Delivered at {String(digest.hour_utc).padStart(2, '0')}:00 UTC
+                          {digest.scheduler_enabled ? '' : ' — the scheduled job is disabled on this server'}
+                        </p>
+                      </div>
+                    </div>
+                    <Switch
+                      checked={digest.enabled}
+                      disabled={!digest.phone || digestSaving}
+                      onCheckedChange={(v) => persistDigest({ enabled: v })}
+                    />
+                  </div>
+
+                  <div className="mt-6">
+                    <Label className="mb-3 block text-sm text-white">Delivery channel</Label>
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      {[
+                        { id: 'sms' as DigestChannel, label: 'SMS', desc: 'Tasks as a text message', icon: MessageSquare },
+                        { id: 'call' as DigestChannel, label: 'Voice call', desc: 'Automated call reads them out', icon: PhoneCall },
+                        { id: 'both' as DigestChannel, label: 'Both', desc: 'Text message and a call', icon: Layers },
+                      ].map((option) => {
+                        const active = digest.channel === option.id;
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            disabled={!digest.enabled || digestSaving}
+                            onClick={() => persistDigest({ channel: option.id })}
+                            className={cn(
+                              'flex flex-col items-start gap-1 rounded-xl border p-4 text-left transition-all disabled:cursor-not-allowed disabled:opacity-50',
+                              active
+                                ? 'border-sky-400/30 bg-sky-400/[0.06]'
+                                : 'border-white/[0.06] bg-white/[0.02] hover:border-white/15'
+                            )}
+                          >
+                            <div className="flex w-full items-center justify-between">
+                              <option.icon className={cn('h-4 w-4', active ? 'text-sky-400' : 'text-muted-foreground')} />
+                              {active && <Check className="h-3.5 w-3.5 text-sky-400" />}
+                            </div>
+                            <span className="text-sm font-medium text-white">{option.label}</span>
+                            <span className="text-xs text-muted-foreground">{option.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {(digestError || digestSaved) && (
+                    <p className={cn('mt-4 text-xs', digestError ? 'text-red-400' : 'text-emerald-400')}>
+                      {digestError || 'Delivery settings saved.'}
+                    </p>
+                  )}
+                </>
+              )}
+            </GlassCard>
           )}
 
           {/* AI Models */}

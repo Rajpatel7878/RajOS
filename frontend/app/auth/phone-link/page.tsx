@@ -22,7 +22,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
-import { sendPhoneOTP, verifyPhoneOTP, linkPhone } from "@/services/api/auth";
+import { sendPhoneOTP, linkPhone, fetchPhoneRegions } from "@/services/api/auth";
+import {
+  PHONE_REGIONS,
+  DEFAULT_REGION_CODE,
+  findRegion,
+  formatInternationalNumber,
+  type PhoneRegion,
+} from "@/lib/phone-regions";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +37,8 @@ export default function PhoneLinkPage() {
   const router = useRouter();
 
   const [phone, setPhone] = useState("");
+  const [regionCode, setRegionCode] = useState(DEFAULT_REGION_CODE);
+  const [regions, setRegions] = useState<PhoneRegion[]>(PHONE_REGIONS);
   const [otp, setOtp] = useState("");
   const [otpSent, setOtpSent] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -40,6 +49,21 @@ export default function PhoneLinkPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  // Load live per-region daily number quotas
+  useEffect(() => {
+    let cancelled = false;
+    fetchPhoneRegions()
+      .then((data) => {
+        if (!cancelled && Array.isArray(data.regions) && data.regions.length > 0) {
+          setRegions(data.regions as PhoneRegion[]);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Resend cooldown timer
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -49,22 +73,30 @@ export default function PhoneLinkPage() {
     return () => clearInterval(timer);
   }, [resendCooldown]);
 
-  // Handle Send OTP (strictly 10 digits)
+  const currentRegion: PhoneRegion = regions.find((r) => r.code === regionCode) || findRegion(regionCode);
+  const nationalLength = currentRegion.national_length;
+  const quotaExhausted = typeof currentRegion.remaining === "number" && currentRegion.remaining <= 0;
+
+  // Handle Send OTP for the selected region
   const handleSendOTP = useCallback(async () => {
     setError(null);
     setSuccess(null);
     setDevOtpHint(null);
 
-    const cleanDigits = phone.replace(/\D/g, "").slice(0, 10);
-    if (cleanDigits.length !== 10) {
-      setError("Please enter a valid 10-digit mobile number.");
+    const cleanDigits = phone.replace(/\D/g, "").slice(0, nationalLength);
+    if (cleanDigits.length !== nationalLength) {
+      setError(`Please enter a valid ${nationalLength}-digit ${currentRegion.name} number.`);
+      return;
+    }
+    if (quotaExhausted) {
+      setError(`Today's sign-in limit for ${currentRegion.name} has been reached. Please try again tomorrow.`);
       return;
     }
 
     setLoading(true);
     try {
-      const cleanNumber = `+91${cleanDigits}`;
-      const data = await sendPhoneOTP(cleanNumber);
+      const cleanNumber = formatInternationalNumber(currentRegion, cleanDigits);
+      const data = await sendPhoneOTP(cleanNumber, regionCode);
       setOtpSent(true);
       setResendCooldown(30);
       setSmsDispatched(Boolean(data.sms_dispatched));
@@ -84,7 +116,7 @@ export default function PhoneLinkPage() {
     } finally {
       setLoading(false);
     }
-  }, [phone]);
+  }, [phone, nationalLength, currentRegion, quotaExhausted, regionCode]);
 
   // Handle Verify & Link Phone
   const handleVerifyAndLink = useCallback(async () => {
@@ -98,19 +130,19 @@ export default function PhoneLinkPage() {
 
     setLoading(true);
     try {
-      const cleanDigits = phone.replace(/\D/g, "").slice(0, 10);
-      const cleanNumber = `+91${cleanDigits}`;
-      // Link the phone and activate task notifications
-      await linkPhone(cleanNumber, otp.trim());
+      const cleanDigits = phone.replace(/\D/g, "").slice(0, nationalLength);
+      const cleanNumber = formatInternationalNumber(currentRegion, cleanDigits);
+      // Link the phone and activate daily task SMS/call delivery
+      await linkPhone(cleanNumber, otp.trim(), undefined, regionCode);
 
-      setSuccess(`Mobile number ${cleanNumber} connected! Task notifications enabled.`);
+      setSuccess(`Mobile number ${cleanNumber} connected! Daily task SMS and calls enabled.`);
       setTimeout(() => router.push("/dashboard"), 700);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invalid verification code");
     } finally {
       setLoading(false);
     }
-  }, [phone, otp, router]);
+  }, [phone, otp, router, nationalLength, currentRegion, regionCode]);
 
   // Skip step
   const handleSkip = () => {
@@ -213,25 +245,42 @@ export default function PhoneLinkPage() {
                   </Label>
                   <span className={cn(
                     "font-mono text-[11px] transition-colors",
-                    phone.length === 10 ? "font-semibold text-emerald-400" : "text-muted-foreground/70"
+                    phone.length === nationalLength ? "font-semibold text-emerald-400" : "text-muted-foreground/70"
                   )}>
-                    {phone.length}/10 digits
+                    {phone.length}/{nationalLength} digits
                   </span>
                 </div>
                 <div className="flex gap-2">
-                  <span className="flex h-11 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] px-3.5 text-sm font-bold text-sky-400 select-none">
-                    🇮🇳 +91
-                  </span>
+                  <select
+                    aria-label="Country or region"
+                    value={regionCode}
+                    onChange={(e) => {
+                      setRegionCode(e.target.value);
+                      setPhone("");
+                      setOtp("");
+                      setOtpSent(false);
+                      setDevOtpHint(null);
+                      setError(null);
+                      setSuccess(null);
+                    }}
+                    className="h-11 w-[9.5rem] shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 text-sm font-semibold text-white outline-none transition-colors focus:border-sky-400/50"
+                  >
+                    {regions.map((r) => (
+                      <option key={r.code} value={r.code} className="bg-slate-900 text-white">
+                        {r.flag} {r.dial_code} · {r.code}
+                      </option>
+                    ))}
+                  </select>
                   <Input
                     id="phone-input"
                     type="tel"
                     inputMode="numeric"
-                    maxLength={10}
-                    pattern="[0-9]{10}"
-                    placeholder="Enter 10-digit phone number"
+                    maxLength={nationalLength}
+                    pattern={`[0-9]{${nationalLength}}`}
+                    placeholder={`Enter ${nationalLength}-digit phone number`}
                     value={phone}
                     onChange={(e) => {
-                      const digits = e.target.value.replace(/\D/g, "").slice(0, 10);
+                      const digits = e.target.value.replace(/\D/g, "").slice(0, nationalLength);
                       setPhone(digits);
                       setError(null);
                     }}
@@ -245,15 +294,30 @@ export default function PhoneLinkPage() {
                     className="h-11 flex-1 border-white/[0.08] bg-white/[0.03] text-sm text-white placeholder:text-muted-foreground/50 focus:border-sky-400/50"
                   />
                 </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                  <span>{currentRegion.name} · {nationalLength} digits</span>
+                  {typeof currentRegion.limit === "number" && (
+                    <span
+                      className={cn(
+                        "rounded-full border px-2 py-0.5 font-medium",
+                        quotaExhausted
+                          ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                          : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                      )}
+                    >
+                      {currentRegion.remaining}/{currentRegion.limit} numbers left today
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] text-muted-foreground">
-                  Enter exactly 10 digits. A verification code will be sent to confirm your phone for notifications.
+                  A real verification code is sent by SMS to this number.
                 </p>
               </div>
 
               <Button
                 type="button"
                 onClick={handleSendOTP}
-                disabled={loading || phone.length !== 10}
+                disabled={loading || phone.length !== nationalLength || quotaExhausted}
                 className="h-11 w-full gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 text-sm font-semibold text-white shadow-lg shadow-sky-500/20 hover:from-sky-400 hover:to-cyan-400 disabled:opacity-50 transition-all duration-200"
               >
                 {loading ? (
@@ -277,7 +341,7 @@ export default function PhoneLinkPage() {
                 <div>
                   <span className="opacity-75">Target Number:</span>{" "}
                   <span className="font-bold text-white">
-                    {phone.startsWith("+") ? phone : `+91 ${phone}`}
+                    {formatInternationalNumber(currentRegion, phone)}
                   </span>
                 </div>
                 <button

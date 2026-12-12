@@ -1,5 +1,5 @@
 import './globals.css';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Inter, JetBrains_Mono } from 'next/font/google';
 import { ThemeProvider } from '@/components/theme-provider';
 import { Toaster } from '@/components/ui/sonner';
@@ -28,7 +28,6 @@ export const metadata: Metadata = {
     'LLM',
     'RajOS',
   ],
-  themeColor: '#0a0c12',
   openGraph: {
     title: 'RajOS — Your Personal AI Operating System',
     description:
@@ -40,6 +39,10 @@ export const metadata: Metadata = {
     title: 'RajOS — Your Personal AI Operating System',
     description: 'An intelligent workspace that remembers, reasons, and acts.',
   },
+};
+
+export const viewport: Viewport = {
+  themeColor: '#0a0c12',
 };
 
 export default function RootLayout({

@@ -30,7 +30,15 @@ import {
   googleLogin,
   sendPhoneOTP,
   verifyPhoneOTP,
+  fetchPhoneRegions,
 } from "@/services/api/auth";
+import {
+  PHONE_REGIONS,
+  DEFAULT_REGION_CODE,
+  findRegion,
+  formatInternationalNumber,
+  type PhoneRegion,
+} from "@/lib/phone-regions";
 
 type Mode = "signin" | "phone" | "signup";
 
@@ -50,6 +58,8 @@ export default function LoginPage() {
 
   // Phone OTP state
   const [phone, setPhone] = useState("");
+  const [regionCode, setRegionCode] = useState(DEFAULT_REGION_CODE);
+  const [regions, setRegions] = useState<PhoneRegion[]>(PHONE_REGIONS);
   const [otp, setOtp] = useState("");
   const [otpSent, setOtpSent] = useState(false);
   const [phoneLoading, setPhoneLoading] = useState(false);
@@ -59,6 +69,21 @@ export default function LoginPage() {
   // Global alerts
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  // Load live region quotas (per-region daily number limits) from the backend
+  useEffect(() => {
+    let cancelled = false;
+    fetchPhoneRegions()
+      .then((data) => {
+        if (!cancelled && Array.isArray(data.regions) && data.regions.length > 0) {
+          setRegions(data.regions as PhoneRegion[]);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Resend countdown timer
   useEffect(() => {
@@ -115,29 +140,45 @@ export default function LoginPage() {
     }
   }, [router]);
 
-  // Phone: Send OTP (strictly 10 digits)
+  const currentRegion: PhoneRegion = regions.find((r) => r.code === regionCode) || findRegion(regionCode);
+  const nationalLength = currentRegion.national_length;
+  const quotaExhausted = typeof currentRegion.remaining === "number" && currentRegion.remaining <= 0;
+
+  const updateQuota = useCallback((region: string, quota?: { used: number; remaining: number; limit: number }) => {
+    if (!quota) return;
+    setRegions((prev) =>
+      prev.map((r) => (r.code === region ? { ...r, ...quota } : r))
+    );
+  }, []);
+
+  // Phone: Send OTP to the real number for the selected region
   const handleSendOTP = useCallback(async () => {
     setError(null);
     setSuccess(null);
     setDevOtpHint(null);
 
-    const cleanDigits = phone.replace(/\D/g, "").slice(0, 10);
-    if (cleanDigits.length !== 10) {
-      setError("Please enter a valid 10-digit mobile number.");
+    const cleanDigits = phone.replace(/\D/g, "").slice(0, nationalLength);
+    if (cleanDigits.length !== nationalLength) {
+      setError(`Please enter a valid ${nationalLength}-digit ${currentRegion.name} number.`);
+      return;
+    }
+    if (quotaExhausted) {
+      setError(`Today's sign-in limit for ${currentRegion.name} has been reached. Please try again tomorrow.`);
       return;
     }
 
     setPhoneLoading(true);
     try {
-      const formattedPhone = `+91${cleanDigits}`;
-      const data = await sendPhoneOTP(formattedPhone);
+      const formattedPhone = formatInternationalNumber(currentRegion, cleanDigits);
+      const data = await sendPhoneOTP(formattedPhone, regionCode);
       setOtpSent(true);
-      setResendCooldown(30); // 30s cooldown before next send
-      setSuccess(data.message || `Verification code dispatched to ${data.phone || formattedPhone}`);
+      setResendCooldown(30);
+      setSuccess(data.message || `Verification code sent to ${data.phone || formattedPhone}`);
+      updateQuota(regionCode, data.quota);
 
       if (data.dev_otp) {
         setDevOtpHint(data.dev_otp);
-        setOtp(data.dev_otp); // Auto-fill for friction-free dev testing
+        setOtp(data.dev_otp);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to send verification code";
@@ -145,7 +186,7 @@ export default function LoginPage() {
     } finally {
       setPhoneLoading(false);
     }
-  }, [phone]);
+  }, [phone, nationalLength, currentRegion, quotaExhausted, regionCode, updateQuota]);
 
   // Phone: Verify OTP
   const handleVerifyOTP = useCallback(async () => {
@@ -159,9 +200,9 @@ export default function LoginPage() {
 
     setPhoneLoading(true);
     try {
-      const cleanDigits = phone.replace(/\D/g, "").slice(0, 10);
-      const formattedPhone = `+91${cleanDigits}`;
-      const data = await verifyPhoneOTP(formattedPhone, otp.trim());
+      const cleanDigits = phone.replace(/\D/g, "").slice(0, nationalLength);
+      const formattedPhone = formatInternationalNumber(currentRegion, cleanDigits);
+      const data = await verifyPhoneOTP(formattedPhone, otp.trim(), regionCode);
       setSuccess(data.message || "Phone verified! Entering RajOS...");
       setTimeout(() => router.push("/dashboard"), 600);
     } catch (err) {
@@ -170,7 +211,7 @@ export default function LoginPage() {
     } finally {
       setPhoneLoading(false);
     }
-  }, [phone, otp, router]);
+  }, [phone, otp, router, nationalLength, currentRegion, regionCode]);
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-6 py-12">
@@ -303,25 +344,42 @@ export default function LoginPage() {
                       </Label>
                       <span className={cn(
                         "font-mono text-[11px] transition-colors",
-                        phone.length === 10 ? "font-semibold text-emerald-400" : "text-muted-foreground/70"
+                        phone.length === nationalLength ? "font-semibold text-emerald-400" : "text-muted-foreground/70"
                       )}>
-                        {phone.length}/10 digits
+                        {phone.length}/{nationalLength} digits
                       </span>
                     </div>
                     <div className="flex gap-2">
-                      <span className="flex h-11 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] px-3.5 text-sm font-bold text-sky-400 select-none">
-                        🇮🇳 +91
-                      </span>
+                      <select
+                        aria-label="Country or region"
+                        value={regionCode}
+                        onChange={(e) => {
+                          setRegionCode(e.target.value);
+                          setPhone("");
+                          setOtp("");
+                          setOtpSent(false);
+                          setDevOtpHint(null);
+                          setError(null);
+                          setSuccess(null);
+                        }}
+                        className="h-11 w-[9.5rem] shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 text-sm font-semibold text-white outline-none transition-colors focus:border-sky-400/50"
+                      >
+                        {regions.map((r) => (
+                          <option key={r.code} value={r.code} className="bg-slate-900 text-white">
+                            {r.flag} {r.dial_code} · {r.code}
+                          </option>
+                        ))}
+                      </select>
                       <Input
                         id="phone-number"
                         type="tel"
                         inputMode="numeric"
-                        maxLength={10}
-                        pattern="[0-9]{10}"
-                        placeholder="Enter 10-digit number"
+                        maxLength={nationalLength}
+                        pattern={`[0-9]{${nationalLength}}`}
+                        placeholder={`Enter ${nationalLength}-digit number`}
                         value={phone}
                         onChange={(e) => {
-                          const digits = e.target.value.replace(/\D/g, "").slice(0, 10);
+                          const digits = e.target.value.replace(/\D/g, "").slice(0, nationalLength);
                           setPhone(digits);
                           setError(null);
                         }}
@@ -335,15 +393,30 @@ export default function LoginPage() {
                         className="h-11 flex-1 border-white/[0.08] bg-white/[0.03] text-sm text-white placeholder:text-muted-foreground/50 focus:border-sky-400/50"
                       />
                     </div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                      <span>{currentRegion.name} · {nationalLength} digits</span>
+                      {typeof currentRegion.limit === "number" && (
+                        <span
+                          className={cn(
+                            "rounded-full border px-2 py-0.5 font-medium",
+                            quotaExhausted
+                              ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                              : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                          )}
+                        >
+                          {currentRegion.remaining}/{currentRegion.limit} numbers left today
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-muted-foreground">
-                      Enter exactly 10 digits. A 6-digit cryptographic security code will be generated for your device.
+                      A real 6-digit code is sent by SMS to this number. Standard carrier rates may apply.
                     </p>
                   </div>
 
                   <Button
                     type="button"
                     onClick={handleSendOTP}
-                    disabled={phoneLoading || phone.length !== 10}
+                    disabled={phoneLoading || phone.length !== nationalLength || quotaExhausted}
                     className="h-11 w-full gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-sm font-semibold text-white shadow-lg shadow-emerald-500/20 hover:from-emerald-400 hover:to-teal-400 disabled:opacity-50 transition-all duration-200"
                   >
                     {phoneLoading ? (
@@ -366,7 +439,7 @@ export default function LoginPage() {
                     <div>
                       <span className="opacity-75">Code dispatched to:</span>{" "}
                       <span className="font-bold text-white">
-                        {phone.startsWith("+") ? phone : `+91 ${phone}`}
+                        {formatInternationalNumber(currentRegion, phone)}
                       </span>
                     </div>
                     <button

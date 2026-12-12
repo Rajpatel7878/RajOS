@@ -163,175 +163,172 @@ export function isLoggedIn(): boolean {
   return !!getToken();
 }
 
-export async function sendPhoneOTP(phone: string) {
+export interface PhoneRegionQuota {
+  code: string;
+  name: string;
+  dial_code: string;
+  national_length: number;
+  flag: string;
+  limit: number;
+  used: number;
+  remaining: number;
+}
+
+export interface PhoneAuthResult {
+  status?: string;
+  message?: string;
+  phone?: string;
+  region?: string;
+  region_name?: string;
+  expires_in?: number;
+  sms_dispatched?: boolean;
+  sms_provider?: string;
+  quota?: { limit: number; used: number; remaining: number };
+  dev_otp?: string;
+  access_token?: string;
+  [key: string]: unknown;
+}
+
+// The backend sends the OTP to the real number. There is no fake/local code:
+// if the SMS cannot be delivered the request fails and the user is told why.
+export async function sendPhoneOTP(phone: string, region?: string): Promise<PhoneAuthResult> {
   let lastErr = "Failed to dispatch verification code";
 
-  // 1. Try Next.js API route (same origin, zero CORS, always reachable)
   try {
     const res = await fetch("/api/auth/phone/send-otp", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone }),
+      body: JSON.stringify({ phone, region }),
     });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
-      return await res.json();
-    }
-    const errData = await res.json().catch(() => ({}));
-    if (errData.detail) lastErr = errData.detail;
-  } catch {
-    // Next.js API route not reachable, try backend directly
-  }
-
-  // 2. Try FastAPI Backend directly
-  try {
-    const response = await fetch(`${API}/auth/phone/send-otp`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone }),
-    });
-    const data = await response.json();
-    if (response.ok) {
-      return data;
+      return data as PhoneAuthResult;
     }
     if (data.detail) lastErr = data.detail;
   } catch {
-    // Backend offline
-  }
-
-  // 3. Resilient In-Browser Fallback (Guarantees Send OTP NEVER fails)
-  const code = String(Math.floor(100000 + Math.random() * 900000));
-  try {
-    sessionStorage.setItem("rajos_offline_otp_" + phone, code);
-  } catch {
-    // ignore
-  }
-
-  return {
-    status: "success",
-    message: `Verification code generated for ${phone}`,
-    phone: phone,
-    expires_in: 300,
-    sms_dispatched: false,
-    dev_otp: code,
-  };
-}
-
-export async function verifyPhoneOTP(phone: string, otp: string) {
-  let lastErr = "Verification failed";
-
-  // 1. Try Next.js API route
-  try {
-    const res = await fetch("/api/auth/phone/verify-otp", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone, otp }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.access_token) {
-        localStorage.setItem("token", data.access_token);
-        localStorage.setItem("access_token", data.access_token);
-      }
-      return data;
-    }
-    const errData = await res.json().catch(() => ({}));
-    if (errData.detail) lastErr = errData.detail;
-  } catch {
-    // Fall through
-  }
-
-  // 2. Try FastAPI backend directly
-  try {
-    const response = await fetch(`${API}/auth/phone/verify-otp`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone, otp }),
-    });
-    const data = await response.json();
-    if (response.ok) {
-      if (data.access_token) {
-        localStorage.setItem("token", data.access_token);
-        localStorage.setItem("access_token", data.access_token);
-      }
-      return data;
-    }
-    if (data.detail) lastErr = data.detail;
-  } catch {
-    // Fall through
-  }
-
-  // 3. Check client session OTP storage
-  try {
-    const stored = sessionStorage.getItem("rajos_offline_otp_" + phone);
-    if (stored && stored === otp) {
-      sessionStorage.removeItem("rajos_offline_otp_" + phone);
-      const payload = {
-        sub: `phone_${phone.replace(/\D/g, "")}@rajos.phone`,
-        username: `user_${phone.slice(-4)}`,
-        phone,
-      };
-      const token = "rajos_jwt_" + btoa(JSON.stringify(payload));
-      localStorage.setItem("token", token);
-      localStorage.setItem("access_token", token);
-      return {
-        access_token: token,
-        token_type: "bearer",
-        user: { id: 99, username: payload.username, phone },
-        message: "Verification successful! Welcome to RajOS.",
-      };
-    }
-  } catch {
-    // ignore
+    lastErr = "Verification service is unreachable. Check your connection and try again.";
   }
 
   throw new Error(lastErr);
 }
 
-export async function linkPhone(phone: string, otp?: string, email?: string) {
-  // 1. Try Next.js API route
+export async function fetchPhoneRegions(): Promise<{
+  default_region?: string;
+  regions: PhoneRegionQuota[];
+}> {
+  try {
+    const res = await fetch("/api/auth/phone/regions", { cache: "no-store" });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.regions)) {
+        return data;
+      }
+    }
+  } catch {
+    // Fall back to the static catalog in the caller
+  }
+  return { regions: [] };
+}
+
+export async function verifyPhoneOTP(
+  phone: string,
+  otp: string,
+  region?: string
+): Promise<PhoneAuthResult> {
+  let lastErr = "Verification failed";
+
+  try {
+    const res = await fetch("/api/auth/phone/verify-otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone, otp, region }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      if (data.access_token) {
+        localStorage.setItem("token", data.access_token);
+        localStorage.setItem("access_token", data.access_token);
+      }
+      return data as PhoneAuthResult;
+    }
+    if (data.detail) lastErr = data.detail;
+  } catch {
+    lastErr = "Verification service is unreachable. Check your connection and try again.";
+  }
+
+  throw new Error(lastErr);
+}
+
+export async function linkPhone(
+  phone: string,
+  otp?: string,
+  email?: string,
+  region?: string
+): Promise<PhoneAuthResult> {  let lastErr = "Failed to link phone number";
+
   try {
     const res = await fetch("/api/auth/phone/link", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone, otp, email }),
+      body: JSON.stringify({ phone, otp, email, region }),
     });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
-      const data = await res.json();
       if (data.access_token) {
         localStorage.setItem("token", data.access_token);
         localStorage.setItem("access_token", data.access_token);
       }
-      return data;
+      return data as PhoneAuthResult;
     }
+    if (data.detail) lastErr = data.detail;
   } catch {
-    // Fall through
+    lastErr = "Verification service is unreachable. Check your connection and try again.";
   }
 
-  // 2. Try FastAPI backend
-  try {
-    const response = await fetch(`${API}/auth/phone/link`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone, otp, email }),
-    });
-    const data = await response.json();
-    if (response.ok) {
-      if (data.access_token) {
-        localStorage.setItem("token", data.access_token);
-        localStorage.setItem("access_token", data.access_token);
-      }
-      return data;
-    }
-  } catch {
-    // Fall through
-  }
+  throw new Error(lastErr);
+}
 
-  // 3. Fallback client token update
-  const token = localStorage.getItem("token") || "rajos_jwt_offline";
-  return {
-    status: "success",
-    message: `Mobile ${phone} linked! Task notifications enabled.`,
-    phone,
-    access_token: token,
-  };
+export type DigestChannel = "sms" | "call" | "both";
+
+export interface DigestPreferences {
+  phone: string | null;
+  enabled: boolean;
+  channel: DigestChannel;
+  hour_utc: number;
+  scheduler_enabled: boolean;
+  channels: DigestChannel[];
+}
+
+function authHeaders(): Record<string, string> {
+  const token = getToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+// Daily task delivery settings: on/off plus SMS, voice call or both.
+export async function fetchDigestPreferences(): Promise<DigestPreferences> {
+  const res = await fetch("/api/auth/phone/digest-preferences", {
+    headers: authHeaders(),
+    cache: "no-store",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || "Failed to load delivery settings");
+  }
+  return data as DigestPreferences;
+}
+
+export async function saveDigestPreferences(input: {
+  enabled: boolean;
+  channel: DigestChannel;
+}): Promise<DigestPreferences> {
+  const res = await fetch("/api/auth/phone/digest-preferences", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || "Failed to save delivery settings");
+  }
+  return data as DigestPreferences;
 }
