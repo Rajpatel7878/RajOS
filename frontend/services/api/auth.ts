@@ -11,11 +11,9 @@ export async function login(email: string, password: string) {
       body: JSON.stringify({ email, password }),
     });
   } catch {
-    // If backend offline, create client-side session for seamless demo access
-    const fakeToken = "rajos_jwt_" + btoa(JSON.stringify({ sub: email, username: email.split("@")[0] }));
-    localStorage.setItem("token", fakeToken);
-    localStorage.setItem("access_token", fakeToken);
-    return { access_token: fakeToken, token_type: "bearer", user: { username: email.split("@")[0], email } };
+    // No server means no session: a made-up token would only fail on every
+    // later API call.
+    throw new Error("Cannot reach the RajOS server. Start the backend and try again.");
   }
 
   const data = await response.json();
@@ -39,8 +37,7 @@ export async function register(username: string, email: string, password: string
       body: JSON.stringify({ username, email, password }),
     });
   } catch {
-    // If backend offline, fallback demo account
-    return { username, email, message: "Account created" };
+    throw new Error("Cannot reach the RajOS server. Start the backend and try again.");
   }
 
   const data = await response.json();
