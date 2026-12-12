@@ -17,6 +17,26 @@ router = APIRouter()
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
+def _unique_username(db: Session, desired: str) -> str:
+    """Return a username that is not taken yet, so a shared display name
+    (for example two people called "Raj") does not cause a 500 on sign-up."""
+    base = (desired or "user").strip() or "user"
+    candidate = base
+    suffix = 1
+    while db.query(User).filter(User.username == candidate).first() is not None:
+        suffix += 1
+        candidate = f"{base}{suffix}"
+    return candidate
+
+
+def _token_response(email: str) -> tuple[str, str]:
+    """Issue an access token and a refresh token for the account email."""
+    return (
+        create_access_token({"sub": email}),
+        create_refresh_token({"sub": email}),
+    )
+
+
 class GoogleUserPayload(BaseModel):
     email: str
     name: str
@@ -48,7 +68,7 @@ def google_auth(payload: GoogleUserPayload, db: Session = Depends(get_db)):
 
     # New user — register them
     new_user = User(
-        username=payload.name or payload.email.split("@")[0],
+        username=_unique_username(db, payload.name or payload.email.split("@")[0]),
         email=payload.email,
         password=pwd_context.hash(derived_password),
     )

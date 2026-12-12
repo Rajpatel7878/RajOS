@@ -27,3 +27,5 @@ uvicorn==0.51.0
 SQLAlchemy==2.0.51
 psycopg2-binary==2.9.12
 email-validator==2.3.0
+google-genai==2.16.0
+pyrate-limiter==4.6.0

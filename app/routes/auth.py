@@ -27,7 +27,7 @@ pwd_context = CryptContext(
 
 
 @router.post("/register", response_model=UserResponse, dependencies=[Depends(check_auth_rate_limit)])
-def register(user: UserCreate, db: Session = Depends(get_db), request: Request = ...):
+def register(user: UserCreate, db: Session = Depends(get_db)):
     
     existing = db.query(User).filter(
         User.email == user.email
@@ -37,6 +37,12 @@ def register(user: UserCreate, db: Session = Depends(get_db), request: Request =
         raise HTTPException(
             status_code=400,
             detail="Email already registered"
+        )
+
+    if db.query(User).filter(User.username == user.username).first():
+        raise HTTPException(
+            status_code=400,
+            detail="Username already taken"
         )
 
     new_user = User(
@@ -53,7 +59,7 @@ def register(user: UserCreate, db: Session = Depends(get_db), request: Request =
 
 
 @router.post("/login", dependencies=[Depends(check_auth_rate_limit)])
-def login(user: UserLogin, db: Session = Depends(get_db), request: Request = ...):
+def login(user: UserLogin, db: Session = Depends(get_db)):
     
     db_user = db.query(User).filter(
         User.email == user.email

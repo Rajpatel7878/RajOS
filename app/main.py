@@ -1,6 +1,8 @@
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.database.connection import Base, engine
+from sqlalchemy import text
+from app.database.connection import Base, engine, SessionLocal
 from app.models.user import User
 from app.core.config import settings
 from app.core.logging import setup_logging
@@ -16,21 +18,38 @@ app = FastAPI(
     version=settings.APP_VERSION,
 )
 
+import re
+
+# Parse CORS origins from environment variable
+# Format: comma-separated list, e.g. http://localhost:3000,http://127.0.0.1:3000
+_cors_origins_env = os.getenv("CORS_ORIGINS", "")
+if _cors_origins_env:
+    allow_origins = [origin.strip() for origin in _cors_origins_env.split(",") if origin.strip()]
+else:
+    # Development default
+    allow_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+# In production (DEBUG=False), ensure no wildcard origins
+if not settings.DEBUG and "*" in allow_origins:
+    raise ValueError("Wildcard CORS origin not allowed in production")
+
+allow_origin_regex = None
+if not settings.DEBUG:
+    # In production, reject malformed/origin configs
+    pass
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:3001",
-        "http://127.0.0.1:3001",
-        "http://localhost:8000",
-        "http://127.0.0.1:8000",
-    ],
-    allow_origin_regex=r"^https?://.*",
+    allow_origins=allow_origins,
+    allow_origin_regex=allow_origin_regex,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-Requested-With",
+        "apikey",
+    ],)
 
 
 from app.routes.auth import router as auth_router
@@ -38,8 +57,8 @@ app.include_router(auth_router)
 
 
 from app.models.preference import UserPreference
-
-Base.metadata.create_all(bind=engine)
+from app.models.phone_region_usage import PhoneRegionUsage  # noqa: F401 - ensure table is created
+from app.models.phone_digest_preference import PhoneDigestPreference  # noqa: F401 - ensure table is created
 
 # Root endpoint
 @app.get("/")
@@ -52,9 +71,18 @@ def root():
 # Health check endpoint
 @app.get("/health")
 def health():
+    db_health = "unknown"
+    try:
+        db = SessionLocal()
+        db.execute(text("SELECT 1"))
+        db.close()
+        db_health = "healthy"
+    except Exception:
+        db_health = "unhealthy"
     return {
-        "status": "healthy",
+        "status": "healthy" if db_health == "healthy" else "unhealthy",
         "debug": settings.DEBUG,
+        "database": db_health,
     }
 
 from app.routes.user import router as user_router
@@ -109,3 +137,20 @@ app.include_router(phone_auth_router)
 from app.routers.notifications import router as notifications_router
 from app.models.push_subscription import PushSubscription  # ensure table created
 app.include_router(notifications_router)
+
+from app.services.phone_digest_scheduler import daily_digest_scheduler
+
+# Create every table after all routers (and their models) are imported. Doing
+# this earlier left tables out of a fresh database, which broke chat with
+# "no such table: user_profiles".
+Base.metadata.create_all(bind=engine)
+
+
+@app.on_event("startup")
+async def _start_phone_digest_scheduler():
+    daily_digest_scheduler.start()
+
+
+@app.on_event("shutdown")
+async def _stop_phone_digest_scheduler():
+    daily_digest_scheduler.stop()
