@@ -285,7 +285,7 @@ export default function SettingsPage() {
     <AppShell>
       <div className="grid gap-6 lg:grid-cols-[240px_1fr]">
         {/* Section nav */}
-        <div className="space-y-1">
+        <div className="flex min-w-0 gap-2 overflow-x-auto pb-2 no-scrollbar lg:flex-col lg:gap-1 lg:overflow-visible lg:pb-0">
           {sections.map((section, i) => (
             <motion.button
               key={section.id}
@@ -294,7 +294,7 @@ export default function SettingsPage() {
               transition={{ delay: i * 0.04 }}
               onClick={() => setActiveSection(section.id)}
               className={cn(
-                'flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all',
+                'flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all lg:w-full lg:gap-3',
                 activeSection === section.id
                   ? 'border border-sky-400/20 bg-sky-400/5 text-white'
                   : 'text-muted-foreground hover:bg-white/[0.03] hover:text-white'
@@ -312,7 +312,7 @@ export default function SettingsPage() {
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.3 }}
-          className="space-y-6"
+          className="min-w-0 space-y-6"
         >
           {/* Profile */}
           {activeSection === 'profile' && (

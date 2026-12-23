@@ -157,6 +157,17 @@ Quiet hours behaviour on Android:
 - Urgent/overdue reminders still appear on the urgent channel.
 - Voice announcements are skipped during quiet hours.
 
+Reminder sync and action behaviour:
+
+- Acknowledged or dismissed task reminders are not recreated by sync/backfill.
+  Changing the task deadline after that creates a fresh reminder.
+- Android **Dismiss** calls the backend dismiss endpoint; **Done** acknowledges;
+  **Snooze** moves the same reminder forward.
+- Sync cancels only the alarm for an already-delivered occurrence. A visible
+  notification stays until the user acts on it or completes the task.
+- Task completion cancels active reminders; deleting a task detaches and cancels
+  them so reminder history remains available.
+
 ---
 
 ## 6. Voice reminders (local TextToSpeech)
@@ -165,10 +176,27 @@ Quiet hours behaviour on Android:
 - The voice switch is saved in `reminder_preferences.voice_reminders` and mirrored in the local store.
 - `NotificationReceiver` checks the saved switch before speaking; voice is silent when off.
 - Missing/unavailable TTS engines fail safely and never block the notification.
+  `VoiceAnnouncer` catches TTS creation/config/speak errors and logs a warning.
 - `stop()` and `shutdown()` are provided; overlapping speech uses `QUEUE_FLUSH`.
 - No microphone permission is needed, no audio leaves the phone, and no call is placed.
 - If Gemini/OpenAI is unavailable, backend wording falls back to a deterministic local template. Reminder delivery never depends on the LLM.
 - Only the task title and due time are sent to the LLM when wording generation is requested.
+
+### LLM wording (Gemini)
+
+Configuration in `backend/.env`:
+
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `DEFAULT_LLM_PROVIDER` | `local` | Set `gemini` to use Gemini wording |
+| `GEMINI_API_KEY` | empty | Never commit or log the key |
+| `GEMINI_MODEL` | `gemini-3.1-flash-lite` | `gemini-2.5-flash` returned 404 "no longer available to new users" during verification |
+| `GEMINI_TIMEOUT_SECONDS` | `30` | Timeout falls back to local wording |
+
+`ReminderMessageWriter` accepts only one clean message string from the LLM. It
+rejects error flags, error markers, empty/newline/malformed output, JSON, and
+over-long text, then uses the local template. The LLM cannot change task
+deadlines, completion, or reminder fields.
 
 ---
 
@@ -236,6 +264,12 @@ sh gradle/wrapper/gradlew -p . :app:assembleDebug -PrajosBackendUrl=http://192.1
 Default URL is `http://10.0.2.2:8000` (emulator host loopback). Do not put API
 keys in the APK; the app uses your login JWT only.
 
+To update an installed debug app without losing login/reminder data:
+
+```bash
+adb install -r android-companion/app/build/outputs/apk/debug/app-debug.apk
+```
+
 ---
 
 ## 9. Test a reminder
@@ -248,10 +282,15 @@ keys in the APK; the app uses your login JWT only.
 6. If voice is on, the reminder is spoken by the phone.
 7. Tap **Done** or complete the task; the reminder is cancelled on the next sync.
 8. Change the task deadline; the reminder moves to the new lead time after sync.
-9. Restart the phone; pending alarms are restored from local storage.
-10. Turn off internet; existing local alarms still fire.
+9. Restart the phone; pending alarms are restored from local storage after
+   `BOOT_COMPLETED`.
+10. Turn off internet; existing local alarms still fire. Turn the network back
+    on and sync; the visible notification must stay until you act on it.
 
-If a physical phone is not available, device behaviour remains unverified.
+If the phone has no TextToSpeech engine, the notification still appears and a
+`VoiceAnnouncer` warning is logged; real speech needs a device with an installed
+TTS engine and a supported language. If a physical phone is not available,
+physical-device behaviour (including real speech) remains UNTESTED.
 
 ---
 
@@ -278,3 +317,34 @@ If a physical phone is not available, device behaviour remains unverified.
 - No sensitive tokens are logged.
 - Reminder delivery is local; no SMS or phone calls are placed.
 - Jarvis never changes deadlines or completes tasks without explicit user action.
+
+
+---
+
+## 12. Phase 1 verification (2026-12-23)
+
+All tests below used isolated temporary databases/users. The real `rajos.db`
+and user data were not changed.
+
+| Area | Result | Evidence |
+|------|--------|----------|
+| Backend tests | PASS | `30 passed` (`pytest tests -q`), includes ownership/404 isolation, task field guard, sync no-resurrect, timeout/config/malformed-output tests |
+| Real Gemini wording | PASS | Real authenticated call returned `"Please remember to submit your passport renewal form today."`; `ReminderMessageWriter` returned source `gemini`, message `"Just a friendly reminder to submit your passport renewal form by December 23, 2026."` (~4.19s). Network was intermittent; some 504/timeouts fell back to local wording. Timeout `0.001s` and missing key both fell back locally. Key was never printed or committed. |
+| Browser E2E (headless Chrome) | PASS | Real login, task creation in Tasks UI, Jarvis panel shows upcoming/overdue reminders, all 8 switches toggle and persist, all timing fields save and survive reload, reset confirmation restores defaults, Snooze/Acknowledge/Dismiss update backend status and history. No console/page errors; only `404 /favicon.ico`. |
+| Mobile layout | PASS | At 390x844 the sidebar is off-canvas, opens as a drawer with backdrop, and closes correctly; settings tabs scroll horizontally; `scrollWidth` = 390. Desktop 1440px layout checked with no overflow; drawer button hidden and sidebar visible. |
+| Android emulator E2E | PASS (emulator) | Pixel_7 Android 15 AOSP, isolated test backend. Verified login/sync, exact alarm and notification on time with Snooze 10m/Done, Snooze updates alarm+backend, Done acknowledges, Dismiss marks dismissed, deadline change shifts reminder, task completion cancels it, quiet hours postpone until quiet end, offline delivery and recovery sync keeps a single visible notification. |
+| Reboot recovery | PASS (emulator cold boot) | After emulator shutdown and cold boot, `SyncReceiver` received `BOOT_COMPLETED`, restored the alarm from local storage, and delivered the notification. `adb reboot` itself caused the emulator process to exit, so a full cold boot was used; physical-device reboot is UNTESTED. |
+| Android voice (missing engine) | PASS (graceful path) | On the AOSP emulator (no TTS package), voice-enabled reminder still delivered and logged `VoiceAnnouncer: TextToSpeech not available on this device`. Real speech, overlapping speech stop, and unsupported-language behavior are UNTESTED because no installed TTS engine or physical device was available. |
+| Frontend checks | PASS | `npx tsc --noEmit` and `npm run build` succeed. |
+| Android build | PASS | `:app:assembleDebug --offline` succeeds. |
+| Physical device | UNTESTED | No physical Android device was connected. |
+
+Known limits and untested items:
+
+- No physical Android device was available; real TTS speech, battery optimization,
+  OEM background restrictions, and notification permission denial were not tested
+  end to end.
+- The emulator images available (Android 15 AOSP and API 37 Play Store) had no
+  TextToSpeech engine package, so only the missing-engine graceful path was tested.
+- Browser verification used headless Chrome against the local dev server; it did
+  not test other browsers.

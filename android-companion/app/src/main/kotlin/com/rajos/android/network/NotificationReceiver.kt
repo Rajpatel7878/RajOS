@@ -41,6 +41,8 @@ class NotificationReceiver : BroadcastReceiver() {
                 if (stored != null) {
                     ReminderStore.markOccurrenceDelivered(appContext, reminderId, stored.triggerAt)
                 }
+                // Mark the reminder dismissed on the backend when online.
+                ReminderSyncRepository.dismissAsync(appContext, reminderId)
                 Log.d(TAG, "Reminder $reminderId dismissed")
             }
 

@@ -46,18 +46,47 @@ const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
 export function Sidebar({
   collapsed,
   onToggle,
+  mobileOpen,
+  onMobileClose,
 }: {
   collapsed: boolean;
   onToggle: () => void;
+  mobileOpen: boolean;
+  onMobileClose: () => void;
 }) {
   const pathname = usePathname();
+  const [isMobile, setIsMobile] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const update = () => setIsMobile(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  const effectiveCollapsed = collapsed && !isMobile;
 
   return (
-    <motion.aside
+    <>
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm md:hidden"
+          onClick={onMobileClose}
+          aria-hidden="true"
+        />
+      )}
+      <div
+        className={cn(
+          "fixed inset-y-0 left-0 z-50 max-w-[85vw] shrink-0 transition-transform duration-300 md:relative md:z-30 md:max-w-none md:translate-x-0",
+          mobileOpen ? "translate-x-0" : "-translate-x-full"
+        )}
+      >
+      <motion.aside
       initial={false}
-      animate={{ width: collapsed ? 80 : 272 }}
+      animate={{ width: effectiveCollapsed ? 80 : 272 }}
       transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-      className="relative z-30 flex h-full shrink-0 flex-col border-r border-white/[0.08] bg-black/60 backdrop-blur-3xl shadow-[4px_0_24px_-4px_rgba(0,0,0,0.5)]"
+      className="relative flex h-full flex-col border-r border-white/[0.08] bg-black/90 backdrop-blur-3xl shadow-[4px_0_24px_-4px_rgba(0,0,0,0.5)] md:bg-black/60"
       style={{ perspective: "1000px" }}
     >
       {/* 3D Vertical accent light line */}
@@ -65,7 +94,7 @@ export function Sidebar({
 
       {/* ── Logo & Brand ── */}
       <div className="flex h-16 items-center justify-between px-5 border-b border-white/[0.05]">
-        <Link href="/" className="flex items-center gap-3 overflow-hidden group">
+        <Link href="/" onClick={() => isMobile && onMobileClose()} className="flex items-center gap-3 overflow-hidden group">
           {/* Holographic 3D Logo Cube */}
           <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 via-cyan-500 to-blue-600 shadow-lg shadow-sky-500/30 transition-transform duration-300 group-hover:scale-105 group-hover:rotate-3">
             <Sparkles className="h-5 w-5 text-white animate-pulse" />
@@ -75,7 +104,7 @@ export function Sidebar({
           </div>
 
           <AnimatePresence>
-            {!collapsed && (
+            {!effectiveCollapsed && (
               <motion.div
                 initial={{ opacity: 0, x: -10 }}
                 animate={{ opacity: 1, x: 0 }}
@@ -100,17 +129,17 @@ export function Sidebar({
 
         {/* Collapse toggle button */}
         <button
-          onClick={onToggle}
+          onClick={() => (isMobile ? onMobileClose() : onToggle())}
           className={cn(
             "flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-muted-foreground transition-all duration-200 hover:border-sky-400/40 hover:bg-sky-400/10 hover:text-white",
-            collapsed && "mx-auto"
+            effectiveCollapsed && "mx-auto"
           )}
-          aria-label="Toggle sidebar"
+          aria-label={isMobile ? "Close navigation menu" : "Toggle sidebar"}
         >
           <ChevronLeft
             className={cn(
               "h-4 w-4 transition-transform duration-300",
-              collapsed && "rotate-180 text-sky-400"
+              effectiveCollapsed && "rotate-180 text-sky-400"
             )}
           />
         </button>
@@ -121,7 +150,7 @@ export function Sidebar({
         {navSections.map((section) => (
           <div key={section.heading} className="flex flex-col gap-1">
             <AnimatePresence>
-              {!collapsed && (
+              {!effectiveCollapsed && (
                 <motion.p
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -133,7 +162,7 @@ export function Sidebar({
               )}
             </AnimatePresence>
 
-            {collapsed && (
+            {effectiveCollapsed && (
               <div className="mx-3 my-1 h-px bg-white/[0.08] first:hidden" />
             )}
 
@@ -146,6 +175,7 @@ export function Sidebar({
                 <Link
                   key={item.href}
                   href={item.href}
+                  onClick={() => isMobile && onMobileClose()}
                   className={cn(
                     "group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-200",
                     active
@@ -184,7 +214,7 @@ export function Sidebar({
 
                   {/* Label */}
                   <AnimatePresence>
-                    {!collapsed && (
+                    {!effectiveCollapsed && (
                       <motion.span
                         initial={{ opacity: 0, x: -6 }}
                         animate={{ opacity: 1, x: 0 }}
@@ -197,7 +227,7 @@ export function Sidebar({
                   </AnimatePresence>
 
                   {/* Active trailing accent dot */}
-                  {active && !collapsed && (
+                  {active && !effectiveCollapsed && (
                     <div className="ml-auto h-1.5 w-1.5 rounded-full bg-sky-400 shadow-[0_0_6px_#38bdf8]" />
                   )}
                 </Link>
@@ -212,7 +242,7 @@ export function Sidebar({
         <div
           className={cn(
             "relative overflow-hidden rounded-xl border border-white/[0.08] bg-gradient-to-b from-white/[0.04] to-transparent p-3 backdrop-blur-md",
-            collapsed && "flex justify-center p-2"
+            effectiveCollapsed && "flex justify-center p-2"
           )}
         >
           {/* Subtle status glow corner */}
@@ -228,7 +258,7 @@ export function Sidebar({
             </div>
 
             <AnimatePresence>
-              {!collapsed && (
+              {!effectiveCollapsed && (
                 <motion.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -253,6 +283,8 @@ export function Sidebar({
         </div>
       </div>
     </motion.aside>
+      </div>
+    </>
   );
 }
 

@@ -22,6 +22,11 @@ export function AppShell({
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useSidebarState();
   const [authed, setAuthed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [pathname]);
 
   // Auto-detect chat page to enforce full-height locked viewport (chat input pinned at bottom)
   const isChatPage = noScroll ?? (pathname === "/chat" || pathname.startsWith("/chat/"));
@@ -84,11 +89,16 @@ export function AppShell({
       />
 
       {/* Sidebar - permanently full height and anchored */}
-      <Sidebar collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} />
+      <Sidebar
+        collapsed={collapsed}
+        onToggle={() => setCollapsed(!collapsed)}
+        mobileOpen={mobileNavOpen}
+        onMobileClose={() => setMobileNavOpen(false)}
+      />
 
       {/* Main content column */}
       <div className="relative z-10 flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-        <Topbar />
+        <Topbar onMenuClick={() => setMobileNavOpen(true)} />
         <main
           className={cn(
             "flex-1 min-h-0",
@@ -101,7 +111,7 @@ export function AppShell({
                 "mx-auto w-full max-w-[1600px]",
                 isChatPage
                   ? "h-full flex flex-col flex-1 min-h-0 p-3 sm:p-4 lg:p-5"
-                  : "p-6 lg:p-8",
+                  : "p-4 sm:p-6 lg:p-8",
                 contentClassName
               )}
             >

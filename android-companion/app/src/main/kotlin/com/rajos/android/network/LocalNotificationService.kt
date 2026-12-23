@@ -186,8 +186,8 @@ object LocalNotificationService {
         }
     }
 
-    /** Cancel a scheduled reminder and remove its notification. */
-    fun cancelReminder(context: Context, reminderId: Int) {
+    /** Cancel only the scheduled alarm, keeping any visible notification. */
+    fun cancelAlarm(context: Context, reminderId: Int) {
         val alarmManager = context.getSystemService(AlarmManager::class.java)
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -199,6 +199,12 @@ object LocalNotificationService {
         )
         alarmManager.cancel(pendingIntent)
         pendingIntent.cancel()
+        Log.d(TAG, "Reminder $reminderId alarm cancelled")
+    }
+
+    /** Cancel a scheduled reminder and remove its notification. */
+    fun cancelReminder(context: Context, reminderId: Int) {
+        cancelAlarm(context, reminderId)
         NotificationManagerCompat.from(context).cancel(reminderId)
         Log.d(TAG, "Reminder $reminderId cancelled")
     }
@@ -226,8 +232,9 @@ object LocalNotificationService {
 
         current.forEach { reminder ->
             if (ReminderStore.isOccurrenceDelivered(context, reminder.id, reminder.triggerAt)) {
-                // This occurrence was already delivered; do not alert again.
-                cancelReminder(context, reminder.id)
+                // This occurrence was already delivered; stop the alarm only.
+                // Keep the visible notification until the user handles it.
+                cancelAlarm(context, reminder.id)
                 return@forEach
             }
             scheduleReminder(
@@ -303,20 +310,35 @@ object VoiceAnnouncer {
                 pending.addLast(text)
                 if (initializing) return
                 initializing = true
-                tts = TextToSpeech(appContext) { status ->
-                    synchronized(VoiceAnnouncer) {
-                        initializing = false
-                        ready = status == TextToSpeech.SUCCESS
-                        if (ready) {
-                            configureLanguage()
-                            while (ready && pending.isNotEmpty()) {
-                                speak(pending.removeFirst())
+                try {
+                    tts = TextToSpeech(appContext) { status ->
+                        synchronized(VoiceAnnouncer) {
+                            initializing = false
+                            ready = status == TextToSpeech.SUCCESS
+                            if (ready) {
+                                configureLanguage()
+                                while (ready && pending.isNotEmpty()) {
+                                    speak(pending.removeFirst())
+                                }
+                            } else {
+                                Log.w(TAG, "TextToSpeech not available on this device")
+                                try {
+                                    tts?.shutdown()
+                                } catch (_: Exception) {
+                                }
+                                tts = null
+                                pending.clear()
                             }
-                        } else {
-                            Log.w(TAG, "TextToSpeech not available on this device")
-                            pending.clear()
                         }
                     }
+                } catch (e: Exception) {
+                    // Background restrictions or a missing engine must never
+                    // block notification delivery.
+                    Log.w(TAG, "TextToSpeech could not start: ${e.message}")
+                    tts = null
+                    ready = false
+                    initializing = false
+                    pending.clear()
                 }
             } else if (ready) {
                 speak(text)
@@ -328,25 +350,34 @@ object VoiceAnnouncer {
 
     private fun configureLanguage() {
         val engine = tts ?: return
-        val result = engine.setLanguage(Locale.getDefault())
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-            val fallback = engine.setLanguage(Locale.US)
-            if (fallback == TextToSpeech.LANG_MISSING_DATA || fallback == TextToSpeech.LANG_NOT_SUPPORTED) {
-                Log.w(TAG, "No supported TextToSpeech language on this device")
-                ready = false
-                return
+        try {
+            val result = engine.setLanguage(Locale.getDefault())
+            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                val fallback = engine.setLanguage(Locale.US)
+                if (fallback == TextToSpeech.LANG_MISSING_DATA || fallback == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    Log.w(TAG, "No supported TextToSpeech language on this device")
+                    ready = false
+                    return
+                }
             }
+            engine.setSpeechRate(0.95f)
+        } catch (e: Exception) {
+            Log.w(TAG, "TextToSpeech language setup failed: ${e.message}")
+            ready = false
         }
-        engine.setSpeechRate(0.95f)
     }
 
     private fun speak(text: String) {
         val engine = tts ?: return
         try {
+            // Flush any current speech so overlapping announcements never stack.
             if (engine.isSpeaking) {
                 engine.stop()
             }
-            engine.speak(text.take(400), TextToSpeech.QUEUE_FLUSH, null, "rajos-${System.nanoTime()}")
+            val result = engine.speak(text.take(400), TextToSpeech.QUEUE_FLUSH, null, "rajos-${System.nanoTime()}")
+            if (result == TextToSpeech.ERROR) {
+                Log.w(TAG, "TextToSpeech speak returned ERROR")
+            }
         } catch (e: Exception) {
             Log.w(TAG, "TextToSpeech speak failed: ${e.message}")
         }

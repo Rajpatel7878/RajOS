@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { Search, Plus, Sparkles, ChevronRight, X, Mail, User } from "lucide-react";
+import { Search, Plus, Sparkles, ChevronRight, X, Mail, User, Menu } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -21,7 +21,7 @@ const pageTitles: Record<string, { title: string; subtitle: string; segment: str
   "/settings":  { title: "Settings",        subtitle: "Configure your AI operating system",       segment: "Settings" },
 };
 
-export function Topbar() {
+export function Topbar({ onMenuClick }: { onMenuClick?: () => void }) {
   const pathname = usePathname();
   const router   = useRouter();
   const meta = pageTitles[pathname] ?? { title: "RajOS", subtitle: "", segment: "Home" };
@@ -30,14 +30,23 @@ export function Topbar() {
     <>
       <header
         className={[
-          "sticky top-0 z-20 flex h-16 items-center justify-between gap-4 px-6",
+          "sticky top-0 z-20 flex h-16 items-center justify-between gap-2 px-4 sm:gap-4 sm:px-6",
           "bg-gradient-to-r from-black/60 via-black/40 to-black/60",
           "backdrop-blur-3xl",
           "border-b border-white/[0.06]",
           "shadow-[0_1px_0_0_rgba(56,189,248,0.08)]",
         ].join(" ")}
       >
-        {/* ── Left: title + breadcrumb ── */}
+        {/* ── Left: menu button + title + breadcrumb ── */}
+        <div className="flex min-w-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={onMenuClick}
+          aria-label="Open navigation menu"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.03] text-muted-foreground transition-colors hover:border-sky-400/40 hover:text-white md:hidden"
+        >
+          <Menu className="h-4 w-4" />
+        </button>
         <div className="flex flex-col gap-0.5 min-w-0">
           {/* Breadcrumb */}
           <div className="flex items-center gap-1 text-[10px] text-muted-foreground/50 font-medium tracking-wide uppercase">
@@ -58,9 +67,10 @@ export function Topbar() {
             </h1>
           </div>
         </div>
+        </div>
 
         {/* ── Right section ── */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
 
           {/* Search pill */}
           <button

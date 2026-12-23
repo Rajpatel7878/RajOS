@@ -118,6 +118,8 @@ In Railway dashboard → Variables, add:
 | `CORS_ORIGINS` | `https://your-frontend-domain.com` |
 | `DEFAULT_LLM_PROVIDER` | `gemini`/`openai`/`local` |
 | `GEMINI_API_KEY` | `your_key` (if using Gemini) |
+| `GEMINI_MODEL` | `gemini-3.1-flash-lite` (default) |
+| `GEMINI_TIMEOUT_SECONDS` | `30` (default) |
 | `OPENAI_API_KEY` | `your_key` (if using OpenAI) |
 
 ##### Step 5: Railway PostgreSQL Note

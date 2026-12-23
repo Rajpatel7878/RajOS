@@ -62,6 +62,9 @@ object ReminderSyncRepository {
                 ReminderStore.setBool(appContext, ReminderStore.KEY_DAILY_BRIEFING, prefs.optBoolean("daily_briefing", true))
                 ReminderStore.setString(appContext, ReminderStore.KEY_QUIET_START, prefs.optString("quiet_hours_start", ""))
                 ReminderStore.setString(appContext, ReminderStore.KEY_QUIET_END, prefs.optString("quiet_hours_end", ""))
+                if (!ReminderStore.isVoiceEnabled(appContext)) {
+                    VoiceAnnouncer.stop()
+                }
             }
 
             // 2. Reminders (include task titles for the notification text)
