@@ -652,6 +652,12 @@ class ReminderEngine:
             if not prefs.master_enabled:
                 reminder.status = ReminderStatus.CANCELLED
             changed.append(reminder)
+        if not reminders:
+            # The previous reminder was acknowledged/dismissed. An explicit
+            # deadline change starts a fresh reminder for the new deadline.
+            created = self.on_task_created(db, task)
+            if created is not None:
+                changed.append(created)
         db.flush()
         return changed
 
@@ -707,19 +713,26 @@ class ReminderEngine:
         )
         created: List[Reminder] = []
         for task in tasks:
-            has_active = (
+            task_reminders = (
                 db.query(Reminder)
                 .filter(
                     Reminder.user_id == user_id,
                     Reminder.task_id == task.id,
-                    Reminder.status.in_(ACTIVE_STATUSES),
                 )
-                .first()
+                .all()
             )
-            if has_active is None:
-                reminder = self.on_task_created(db, task)
-                if reminder is not None:
-                    created.append(reminder)
+            if any(r.status in ACTIVE_STATUSES for r in task_reminders):
+                continue
+            # Done/Acknowledge/Dismiss must stay closed until the user changes
+            # the deadline or reopens the task. Do not resurrect them on sync.
+            if any(
+                r.status in (ReminderStatus.ACKNOWLEDGED, ReminderStatus.DISMISSED)
+                for r in task_reminders
+            ):
+                continue
+            reminder = self.on_task_created(db, task)
+            if reminder is not None:
+                created.append(reminder)
         return created
 
     # -- delivery processing -------------------------------------------------
