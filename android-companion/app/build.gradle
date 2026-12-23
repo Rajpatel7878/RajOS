@@ -34,6 +34,11 @@ android {
         // the Android emulator; override with -PrajosBackendUrl=http://<host>:8000
         def backendUrl = (project.findProperty("rajosBackendUrl") ?: "http://10.0.2.2:8000").toString()
         buildConfigField "String", "BACKEND_BASE_URL", "\"${backendUrl}\""
+
+        // Shared secret that lets this app receive the OTP for SIM delivery.
+        // Must match RAJOS_DEVICE_TOKEN on the backend.
+        def deviceToken = (project.findProperty("rajosDeviceToken") ?: System.getenv("RAJOS_DEVICE_TOKEN") ?: "").toString()
+        buildConfigField "String", "DEVICE_TOKEN", "\"${deviceToken}\""
     }
 
     buildTypes {

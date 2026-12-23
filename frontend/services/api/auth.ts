@@ -285,7 +285,7 @@ export async function linkPhone(
   throw new Error(lastErr);
 }
 
-export type DigestChannel = "sms" | "call" | "both";
+export type DigestChannel = "notifications" | "voice" | "both";
 
 export interface DigestPreferences {
   phone: string | null;
@@ -301,9 +301,9 @@ function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-// Daily task delivery settings: on/off plus SMS, voice call or both.
+// Daily task delivery settings: on/off plus local Android notification, voice, or both.
 export async function fetchDigestPreferences(): Promise<DigestPreferences> {
-  const res = await fetch("/api/auth/phone/digest-preferences", {
+  const res = await fetch(`${API}/auth/phone/digest-preferences`, {
     headers: authHeaders(),
     cache: "no-store",
   });
@@ -318,7 +318,7 @@ export async function saveDigestPreferences(input: {
   enabled: boolean;
   channel: DigestChannel;
 }): Promise<DigestPreferences> {
-  const res = await fetch("/api/auth/phone/digest-preferences", {
+  const res = await fetch(`${API}/auth/phone/digest-preferences`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(input),

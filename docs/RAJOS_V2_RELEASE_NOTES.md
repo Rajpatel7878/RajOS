@@ -61,7 +61,7 @@ RajOS V2 is a complete rewrite and expansion of the original RajOS AI operating 
 - **Task Management**: Full CRUD with priorities, due dates, completion tracking
 - **Task Summaries**: Counts of total, completed, pending, overdue, due today
 - **User Data Isolation**: Tasks isolated per user
-- **Push Notifications**: SMS via Twilio/Fast2SMS for task updates
+- **Push Notifications**: Local Android notifications for task updates
 
 ### Dashboard & Statistics
 - **Real-time Stats**: Tasks, notes, memories counts
@@ -73,7 +73,7 @@ RajOS V2 is a complete rewrite and expansion of the original RajOS AI operating 
 - **Password Hashing**: bcrypt with CryptContext
 - **User Data Isolation**: Strict per-user data boundaries
 - **Google OAuth**: Integration with Supabase Google sign-in
-- **Phone OTP Authentication**: 6-digit verification codes via SMS
+- **Phone OTP Authentication**: 6-digit verification codes
 - **Role-Based Access**: Authenticated routes require valid JWT
 
 ### Streaming & Realtime
@@ -82,7 +82,7 @@ RajOS V2 is a complete rewrite and expansion of the original RajOS AI operating 
 - **Connection Resilience**: Automatic reconnection handling
 
 ### Notifications
-- **SMS Notifications**: Task creation/completion via Twilio or Fast2SMS
+- **Task Reminders**: Task creation/completion via local Android notifications
 - **Push Subscriptions**: Web push for mobile notifications
 - **Email Integration**: Configured via service settings
 
@@ -188,7 +188,7 @@ RajOS V2 is a complete rewrite and expansion of the original RajOS AI operating 
 - **SQLite only** on platforms without persistent disk (see deployment guide)
 - **Gemini API required** unless OpenAI key or local LLM configured
 - **No external file storage** (S3, Cloudflare R2) in V2
-- **Phone OTP SMS** requires Twilio/Fast2SMS API keys for production
+- **Phone OTP delivery** is local on the Android app; no SMS keys are needed
 - **Google OAuth** requires Supabase configuration
 
 ### Known Issues
@@ -200,7 +200,7 @@ RajOS V2 is a complete rewrite and expansion of the original RajOS AI operating 
 ### Workarounds
 - Use PostgreSQL for production deployments with concurrent users
 - Configure `DEFAULT_LLM_PROVIDER=local` for development without API keys
-- Add Twilio/Fast2SMS keys for production SMS notifications
+- Install the RajOS Android app for reminder delivery
 - Configure Supabase Google OAuth for seamless sign-in
 
 ## Deployment Information

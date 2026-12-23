@@ -209,7 +209,7 @@ flowchart LR
     A[User submits credentials] --> B{Login type?}
     B -->|Email+Password| C[POST /login\nPassword verified via bcrypt]
     B -->|Google OAuth| D[POST /api/auth/google\nNext.js handler → FastAPI]
-    B -->|Phone OTP| E[POST /auth/phone/send-otp\nSMS dispatched via Fast2SMS]
+    B -->|Phone OTP| E[POST /auth/phone/send-otp\nOTP delivered by the RajOS Android app]
     C --> F[JWT token created\nHS256, 7-day expiry]
     D --> F
     E --> G[User enters OTP] --> H[POST /auth/phone/verify-otp] --> F
@@ -361,7 +361,7 @@ Five agents are defined in the frontend UI (Atlas, Nova, Sage, Echo, Pulse). The
 
 - ✅ User registration and login (email/password)
 - ✅ Google OAuth login (via Supabase or Next.js handler)
-- ✅ Phone OTP login (via Fast2SMS or resilient fallback)
+- ✅ Phone OTP login (local delivery on Android, dev fallback in DEBUG)
 - ✅ JWT authentication with 7-day expiry
 - ✅ Task CRUD with completion toggle and priority
 - ✅ Notes CRUD

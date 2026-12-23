@@ -106,11 +106,9 @@ export default function PhoneLinkPage() {
         setOtp(data.dev_otp); // Pre-fill for frictionless testing
       }
 
-      setSuccess(
-        data.sms_dispatched
-          ? `SMS verification code dispatched to ${data.phone || cleanNumber}`
-          : `Verification code generated for ${data.phone || cleanNumber}`
-      );
+      setSuccess(data.sms_dispatched
+        ? `SMS verification code dispatched to ${data.phone || cleanNumber}`
+        : `Verification code generated for ${data.phone || cleanNumber}. Use the RajOS Android app to receive it on your phone.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to send verification code");
     } finally {
@@ -132,10 +130,10 @@ export default function PhoneLinkPage() {
     try {
       const cleanDigits = phone.replace(/\D/g, "").slice(0, nationalLength);
       const cleanNumber = formatInternationalNumber(currentRegion, cleanDigits);
-      // Link the phone and activate daily task SMS/call delivery
+      // Link the phone and activate local Android reminder delivery
       await linkPhone(cleanNumber, otp.trim(), undefined, regionCode);
 
-      setSuccess(`Mobile number ${cleanNumber} connected! Daily task SMS and calls enabled.`);
+      setSuccess(`Mobile number ${cleanNumber} connected! Local Android reminders and delivery are enabled.`);
       setTimeout(() => router.push("/dashboard"), 700);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invalid verification code");
@@ -310,7 +308,7 @@ export default function PhoneLinkPage() {
                   )}
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  A real verification code is sent by SMS to this number.
+                  A verification code is linked to this number. Local delivery runs on the RajOS Android app; no paid SMS provider is used.
                 </p>
               </div>
 
@@ -358,7 +356,7 @@ export default function PhoneLinkPage() {
                 </button>
               </div>
 
-              {/* Dev Mode High-Visibility Box (Visible when no SMS provider is configured in .env) */}
+              {/* Development code box (visible when no server-side SMS provider is configured) */}
               {devOtpHint && (
                 <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-br from-amber-500/15 via-amber-500/5 to-transparent p-4 text-xs text-amber-200 shadow-[0_0_24px_rgba(251,191,36,0.15)]">
                   <div className="flex items-center justify-between font-semibold text-amber-300 mb-1">
@@ -377,7 +375,7 @@ export default function PhoneLinkPage() {
                     <span className="text-[10px] text-muted-foreground">Ready to verify</span>
                   </div>
                   <p className="mt-2 text-[11px] text-amber-200/70 leading-relaxed">
-                    💡 In production, real carrier SMS is sent automatically via Twilio or Fast2SMS. Add <code className="text-white font-mono">FAST2SMS_API_KEY</code> or Twilio keys in <code className="text-white font-mono">backend/.env</code> for live SMS delivery.
+                    Daily task delivery is handled locally on your Android phone via notifications and voice announcements. No SMS credits or phone numbers are required.
                   </p>
                 </div>
               )}

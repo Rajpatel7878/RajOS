@@ -4,31 +4,23 @@
     <!-- Core permissions -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
 
-    <!-- Push notification permissions -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-    <uses-permission android:name="android.permission.VIBRATE"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
-
-    <!-- Android 13+ notification permission -->
+    <!-- Local notifications and voice reminders -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-
-    <!-- Exact alarm permission - for scheduled reminders -->
-    <uses-permission android:name="android.permission.SET_ALARM"/>
-
-    <!-- Wake lock for reminders -->
+    <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
 
-    <!-- READ_PHONE_STATE for call features -->
-    <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
+    <!-- Exact and inexact alarm scheduling for reminders -->
+    <uses-permission android:name="android.permission.SET_ALARM"/>
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+    <!-- USE_EXACT_ALARM is allowed for reminder/alarm apps and is granted at install -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
 
-    <!-- Write external storage (for docs/exports) -->
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
-
-    <!-- Allow restarting background sync after reboot -->
+    <!-- Restore pending alarms and sync after a reboot or app update -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+
+    <!-- Phone sign-in: the phone sends its own verification SMS from the SIM -->
+    <uses-permission android:name="android.permission.SEND_SMS"/>
 
     <application
         android:allowBackup="true"
@@ -69,28 +61,43 @@
             </intent-filter>
         </service>
 
-        <!-- Notification receiver for handling received messages -->
+        <!-- Notification receiver for handling received FCM messages -->
         <receiver
             android:name=".firebase.NotificationReceiver"
             android:exported="false">
         </receiver>
 
-        <!-- Background sync receiver -->
+        <!-- Local reminder receiver (alarm trigger + notification actions) -->
         <receiver
-            android:name=".firebase.SyncReceiver"
+            android:name=".network.NotificationReceiver"
             android:exported="false">
             <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED"/>
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="com.rajos.android.action.REMINDER_TRIGGER"/>
+                <action android:name="com.rajos.android.action.REMINDER_DISMISS"/>
+                <action android:name="com.rajos.android.action.REMINDER_SNOOZE_10M"/>
+                <action android:name="com.rajos.android.action.REMINDER_COMPLETE"/>
             </intent-filter>
         </receiver>
 
-        <!-- Background sync service -->
+        <!-- Reboot / app-update / clock-change recovery receiver.
+             Must be exported to receive system broadcasts on Android 12+. -->
+        <receiver
+            android:name=".firebase.SyncReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.TIME_SET"/>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+            </intent-filter>
+        </receiver>
+
+        <!-- Background sync worker -->
         <service
             android:name=".firebase.SyncService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE"/>
-
     </application>
 
 </manifest>

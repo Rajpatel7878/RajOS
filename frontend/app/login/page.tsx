@@ -409,7 +409,7 @@ export default function LoginPage() {
                       )}
                     </div>
                     <p className="text-[11px] text-muted-foreground">
-                      A real 6-digit code is sent by SMS to this number. Standard carrier rates may apply.
+                      A 6-digit code is generated for this number. Use the RajOS Android app to receive and verify it on your phone. No paid SMS provider is used.
                     </p>
                   </div>
 
@@ -475,7 +475,7 @@ export default function LoginPage() {
                         <span className="text-[10px] text-muted-foreground">Ready to verify</span>
                       </div>
                       <p className="mt-2 text-[11px] text-amber-200/70 leading-relaxed">
-                        💡 Real carrier SMS is dispatched when <code className="text-white font-mono">FAST2SMS_API_KEY</code> or Twilio credentials are configured in <code className="text-white font-mono">backend/.env</code>.
+                        💡 Development code shown above. No paid SMS provider is used; reminder delivery runs locally on the RajOS Android app.
                       </p>
                     </div>
                   )}

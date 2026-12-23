@@ -1,6 +1,13 @@
 # OnePlus + RajOS Jarvis — Phone Setup Guide
 
-This guide walks you through installing RajOS on your OnePlus phone, connecting it to your Windows laptop, and configuring all the features needed for Jarvis to deliver reminders, notifications, voice announcements, and authorized automated phone calls.
+This guide shows how to install the RajOS Android app on your phone and set it
+up to deliver reminders as local notifications and voice announcements.
+
+RajOS does not use SMS gateways or calling services. It does not need credits,
+phone numbers, or paid accounts. Reminders are delivered by the phone itself.
+
+For how the reminder agent works, see
+[JARVIS_REMINDER_AGENT.md](JARVIS_REMINDER_AGENT.md).
 
 ---
 
@@ -8,320 +15,184 @@ This guide walks you through installing RajOS on your OnePlus phone, connecting 
 
 | Item | Description |
 |------|-------------|
-| **OnePlus phone** | Running OxygenOS 13+ (or Android 13+) |
-| **Windows laptop** | Running RajOS backend (Python/FastAPI) |
-| **RajOS APK** | Debug APK built from the repository |
-| **Internet connection** | Both devices on same Wi-Fi, or laptop with public HTTPS URL (ngrok) |
-| **Google account** | For Firebase Cloud Messaging setup |
+| **Android phone** | Android 7.0 (API 24) or newer. OxygenOS 13+ recommended. |
+| **Laptop** | Runs the RajOS backend (Python/FastAPI). |
+| **RajOS APK** | Debug APK built from this repository. |
+| **Network** | Phone and laptop on the same Wi-Fi. |
+| **Text-to-speech engine** | Most phones have one (for example Google Speech Services). It is needed for voice announcements only. |
 
 ---
 
-## 2. Install the RajOS APK
+## 2. Build the APK
 
-### Step 2.1: Enable Unknown Sources
-1. On your OnePlus phone, go to **Settings → Security → Install unknown apps**
-2. Select **Chrome** (or your file browser) and enable **Allow from this source**
-3. If prompted, tap **Allow** to permit installation from the browser
+The APK is built from the `android-companion` folder.
 
-### Step 2.2: Download and Install the APK
-1. On your laptop, start the RajOS backend server:
-   ```bash
-   cd backend && uvicorn app.main:app --reload
-   ```
-2. The API will be available at `http://127.0.0.1:8000` (or your ngrok URL)
-3. Download the debug APK from the CI build artifact or build it locally:
-   - From GitHub Actions: download `rajos-android-debug-apk`
-   - Or run `./gradlew :app:assembleDebug` locally
-4. Transfer the APK file to your OnePlus phone (via USB, email, or cloud storage)
-5. Tap the APK file on your phone and select **Install**
-6. Tap **Open** when installation completes
+### Option A: Android Studio (recommended)
+1. Open the `android-companion` folder in Android Studio.
+2. Wait for the Gradle sync to finish.
+3. Select **Build → Build App Bundle(s) / APK(s) → Build APK(s)**.
+4. Find the APK at `android-companion/app/build/outputs/apk/debug/app-debug.apk`.
 
----
+### Option B: Command line
+From the `android-companion` folder:
 
-## 3. Log into RajOS
+```bash
+java -cp gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain :app:assembleDebug
+```
 
-### Step 3.1: Open the App
-1. Launch the **RajOS** app from your app drawer
-2. You'll see the login/connect screen
+Set `JAVA_HOME` to a JDK 17 if the command fails.
 
-### Step 3.2: Log in or Create Account
-1. Tap **Login** 
-2. If you already have an account, enter your email/username and password
-3. If you're new, tap **Register** and create an account
-4. Your account is now linked to your phone
+To point the app at your laptop, pass the backend URL when you build:
+
+```bash
+java -cp gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain \
+  :app:assembleDebug -PrajosBackendUrl=http://192.168.1.20:8000
+```
+
+Use your laptop's LAN IP address. The default `http://10.0.2.2:8000` works only
+in the Android emulator.
 
 ---
 
-## 4. Enable Notification Permissions
+## 3. Install the APK
 
-### Step 4.1: POST_NOTIFICATIONS Permission (Android 13+)
-1. When you first open the app, a system dialog will ask: **"Allow RajOS to post notifications?"**
-2. Tap **Allow**
-3. If you missed the dialog:
-   - Go to **Settings → Apps → RajOS → Notifications → Allow notifications**
-
-### Step 4.2: Foreground Service Permission
-1. The app may request permission for **Foreground Service** (needed for scheduled reminders)
-2. Tap **Allow**
-3. If denied: **Settings → Apps → RajOS → Battery → Disable optimizations → Don't optimize**
-
-### Step 4.3: Set Alarm Permission
-1. Required for scheduled reminders to trigger at the right time
-2. Tap **Allow** when prompted
-3. If denied: **Settings → Apps → RajOS → → Turn on **Set alarm** permission**
+1. Copy `app-debug.apk` to the phone (USB, email, or cloud storage).
+2. On the phone, open the file.
+3. If Android blocks the install, allow **Install unknown apps** for the app you
+   used to open the file (**Settings → Security → Install unknown apps**).
+4. Tap **Install**, then **Open**.
 
 ---
 
-## 5. Configure Notification Channels
+## 4. Start the backend
 
-RajOS uses Firebase Cloud Messaging with notification channels for different reminder types.
+On the laptop, from the `backend` folder:
 
-### Step 5.1: Grant Permissions (First Run Only)
-1. Open **Settings → Apps → RajOS → Notifications**
-2. Ensure **All notifications** is set to **On**
-3. Tap **Notification categories** if available
+```bash
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
 
-### Step 5.2: Channel Configuration (Handled by App)
-The app creates the following notification channels automatically:
-- **`rajos_reminders`** — Default priority for regular reminders
-- **`rajos_alerts`** — High priority for overdue/deadline reminders
-- **`rajos_briefings`** — Low priority for daily briefings
+`--host 0.0.0.0` lets the phone reach the laptop on the local network.
 
-*On OnePlus/OxygenOS, you can long-press any RajOS notification and tap the gear icon to customize channel settings.*
+Check that the API works: open `http://<laptop-ip>:8000/health` in a browser.
 
 ---
 
-## 6. Allow Background Activity
+## 5. Log in
 
-### Step 6.1: Disable Battery Optimization
-1. Go to **Settings → Battery → Battery optimization**
-2. Select **All apps** → Find **RajOS** → Change to **Don't optimize**
-3. Alternatively: **Settings → Battery → Background usage limits → Allow background activity**
-
-### Step 6.2: Deep Sleep Settings (OnePlus-specific)
-1. Go to **Settings → Battery → Battery saver → Auto start**
-2. Find **RajOS** and enable **Allow auto start**
-3. Enable **Background preferences → Permissions → Allow in background**
-
-### Step 6.3: Do Not Disturb Mode
-1. Ensure **Do Not Disturb** is not set to **Total silence** all the time
-2. Add **RajOS** to **Exceptions** → Allow notifications, calls, or alarms
+1. Open the RajOS app.
+2. Tap **Login** and enter your email and password, or tap **Register** to make
+   an account.
+3. When the login succeeds, the app shows your connected account.
 
 ---
 
-## 7. Grant Exact Alarm Permission
+## 6. Allow permissions
 
-### Step 7.1: Android 19+ (Exact Alarms)
-Starting Android 19, exact alarms require explicit permission.
+### 6.1 Notifications (Android 13+)
+1. The app asks **"Allow RajOS to post notifications?"**. Tap **Allow**.
+2. If you missed it: **Settings → Apps → RajOS → Notifications → Allow notifications**.
 
-1. Go to **Settings → Apps → RajOS → Advanced → App permissions → Exact alarms**
-2. Tap **Allow**
-3. If the option is not visible:
-   - On OxygenOS 13+/Android 13+: The system manages this automatically
-   - Ensure **Foreground Service** permission is granted (Step 4.1)
+### 6.2 Alarms and reminders
+The app declares the `USE_EXACT_ALARM` permission for reminder apps. Android
+grants it at install, so reminders fire on time.
 
-### Step 7.2: Verify Alarm Permission
-1. Open **Settings → Apps → RajOS → Permissions**
-2. Confirm **Exact alarms** shows **Allowed**
+If reminders arrive late, check **Settings → Apps → RajOS → Alarms & reminders**
+and allow it. Some OxygenOS versions hide this under **Special app access**.
 
----
+### 6.3 Battery
+1. Go to **Settings → Battery → Battery optimization**.
+2. Find **RajOS** and choose **Don't optimize**.
+3. On OnePlus: **Settings → Battery → Auto start** and allow RajOS.
 
-## 8. Configure Microphone and Speech Permissions (For Voice Announcements)
-
-### Step 8.1: Microphone Permission
-1. Go to **Settings → Apps → RajOS → Permissions → Microphone**
-2. Select **Allow**
-3. This is required for text-to-speech and voice commands
-
-### Step 8.2: Speech Recognition Permission
-1. Go to **Settings → Apps → RajOS → Permissions → Speech recognition**
-2. Enable **Google Voice Typing** or your preferred engine
-
-### Step 8.3: Test Microphone
-1. In the RajOS app, go to **Settings → Voice Announcements**
-2. Tap **Test microphone** — should see input level move
-3. If no input, check that no other app is using the microphone
+### 6.4 Text-to-speech (voice only)
+No microphone permission is needed. Voice announcements use the phone's
+Text-to-speech engine. Check that an engine is installed:
+**Settings → Accessibility → Text-to-speech output**.
 
 ---
 
-## 9. Enable Voice Announcements
+## 7. Notification channels
 
-### Step 9.1: Enable in App
-1. Open RajOS app → **Settings → Voice Announcements**
-2. Toggle **Spoken reminders and briefings** to **On**
+The app creates three channels on first use:
 
-### Step 9.2: Voice Preferences
-1. **Speech rate**: Adjust how fast announcements are spoken
-2. **Volume**: Set announcement volume (separate from media volume)
-3. **Quiet hours**: Set 10 PM–7 AM UTC to suppress non-critical announcements
+| Channel ID | Name | Use |
+|------------|------|-----|
+| `rajos_reminder_channel` | RajOS Reminders | Normal reminders |
+| `rajos_quiet_channel` | RajOS Quiet Hours | Low-priority reminders |
+| `rajos_urgent_channel` | RajOS Urgent | Urgent and overdue tasks |
 
-### Step 9.3: Test a Voice Announcement
-1. In the app, go to **Settings → Test voice announcement**
-2. You should hear: "This is a test reminder from RajOS"
-3. If no sound: Check that your phone is **not** in silent mode
-
-### Step 9.4: Stop Speaking
-- During an announcement, tap the **Stop** button that appears
-- Or say "Stop speaking" if voice command listening is enabled
+Long-press a RajOS notification and tap the gear icon to change its channel
+settings.
 
 ---
 
-## 10. Enable Optional Automated Calls (Twilio)
+## 8. Jarvis reminder settings
 
-### Step 10.1: Configure Twilio Credentials (Laptop only)
-You need to set up Twilio on your laptop (not on the phone):
+In the web app, open **Settings → Jarvis Reminder Agent**. From there you can:
 
-1. **Create a Twilio account**: https://www.twilio.com/try-console
-2. **Get your credentials**:
-   - Account SID: From Twilio dashboard
-   - Auth Token: From Twilio dashboard  
-   - Phone number: Purchase a Twilio number from the console
-3. **Set environment variables** in your laptop's terminal (or `.env` file):
-   ```bash
-   set TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-   set TWILIO_AUTH_TOKEN=your_auth_token_here
-   set TWILIO_PHONE_NUMBER=+1234567890
-   ```
-4. **Set BASE_URL** (public HTTPS reachable by Twilio):
-   - Install ngrok: `brew install ngrok` or download from ngrok.com
-   - Start tunnel: `ngrok http 8000`
-   - Use the forwarded URL: `BASE_URL=https://abc123.ngrok.io`
-5. **Test the test-call endpoint**:
-   ```bash
-   curl -X POST http://localhost:8000/auth/phone/test-call \
-     -H "Content-Type: application/json" \
-     -d '{"phone": "+919876543210", "consent": true}'
-   ```
+- Turn the agent on or off.
+- Turn task notifications, voice reminders, daily summary, overdue reminders,
+  upcoming deadline alerts, and recurring task reminders on or off.
+- Set the morning and evening summary times, default lead time, quiet hours,
+  and the maximum number of reminder attempts.
 
-### Step 10.2: Configure in the App
-1. Open RajOS app → **Settings → Automated calling**
-2. Toggle **Enable test calls** (only appears if Twilio credentials are set)
-3. Set **Quiet hours** for calls (10 PM–7 AM UTC by default)
-4. Set **Max calls per reminder** and **Daily call limits**
+The panel loads and saves your settings in the backend database. The Android
+app receives the same settings when it syncs.
 
-### Step 10.4: Make a Test Call
-1. Create a critical reminder in the app
-2. If not acknowledged within the escalation interval, the system will:
-   - Place an automated call to your +91 number
-   - Read the reminder text via text-to-speech
-   - Wait for you to say "acknowledge" or "mark completed"
-3. The call will stop automatically if the reminder is acknowledged or completed
+Voice announcements speak the reminder title and message, for example:
+*"RajOS reminder test. Drink water and stretch."*
 
 ---
 
-## 11. Setting Quiet Hours
+## 9. Test a reminder
 
-### Step 11.1: In the App
-1. RajOS → **Settings → Quiet hours**
-2. Default: **10 PM–7 AM UTC**
-3. During quiet hours:
-   - Push notifications are suppressed (but appear in history)
-   - Automated calls are blocked
-   - Voice announcements are muted
-   - Alarms still fire if explicitly set
+1. In RajOS, create a task that is due in two minutes.
+2. Lock the phone and wait.
+3. Tap **Sync Reminders** in the app. Then lock the phone.
+4. At the due time you should get a notification with two buttons:
+   **Snooze 10m** and **Done**.
+5. If voice is on, you should hear the reminder.
 
-### Step 11.2: Override Quiet Hours
-- Emergency/critical reminders can bypass quiet hours if marked as critical
-- You'll see a banner indicating a reminder was held during quiet hours
+**Snooze 10m** schedules the reminder again after 10 minutes.
+**Done** removes the notification and cancels the reminder. **Dismiss** removes the notification only.
 
 ---
 
-## 12. Testing a Reminder
+## 10. Troubleshooting
 
-### Step 12.1: Create a Test Reminder
-1. Open RajOS on your laptop
-2. Create a new task/reminder:
-   - Title: "Test reminder - snooze me"
-   - Set a due date/time (within 15 minutes)
-   - Mark as **high priority** if you want a call escalation
-
-### Step 12.2: Verify Notification on Phone
-1. Wait for the notification to appear (or pull down shade)
-2. Tap the notification → opens RajOS app
-3. Tap **Snooze** → reminder rescheduled per your settings
-4. Tap **Acknowledge** → escalation stops
-5. Tap **Mark Completed** → reminder closed, no further escalation
-
-### Step 12.3: Verify Voice Announcement
-- If voice announcements are enabled, the phone should speak the reminder title
-- Tap **Stop** to halt the announcement
-
-### Step 12.4: Verify Automated Call (if Twilio configured)
-- If the reminder is high-priority and calling is enabled, and it's not during quiet hours:
-- The system will place an automated call to your registered +91 number
-- Listen and follow the voice instructions
-- Say "acknowledge" to stop further escalation
+| Issue | What to check |
+|-------|---------------|
+| No notification | POST_NOTIFICATIONS is allowed. The phone is not in silent mode. Battery optimization is off for RajOS. |
+| Notification is late | Allow **Alarms & reminders** for RajOS. Check auto-start and background activity settings. |
+| No sound | The phone is not in silent mode. The notification channel is not muted. |
+| No voice | A text-to-speech engine is installed and set. Media volume is up. |
+| Reminders after a restart | Pending alarms are restored from local storage on boot. Open the app once after install so the boot receiver can run. |
+| App cannot reach the backend | Phone and laptop are on the same Wi-Fi. The backend runs with `--host 0.0.0.0`. The APK was built with your laptop's IP. |
+| APK will not install | Allow install from unknown apps. Android 7.0 (API 24) or newer is required. |
 
 ---
 
-## 13. Testing Synchronization
+## 11. Quick reference
 
-### Step 13.1: Manual Sync
-1. On phone: Open RajOS → **Settings → Sync now**
-2. On laptop: The app should show "Sync successful"
-3. Check that tasks created on laptop appear on phone and vice versa
-
-### Step 13.2: Auto Sync on Boot
-- The app registers a BOOT_COMPLETED receiver
-- On phone restart, RajOS will automatically sync pending reminders
-- First sync may take 10–15 seconds
-
-### Step 13.3: Offline Changes
-- Changes made offline on either device are synced on next connection
-- Conflict resolution: latest timestamp wins, user can review conflicts
+| Setting | Where | Default |
+|---------|-------|---------|
+| Quiet hours | RajOS → Settings → Jarvis Reminder Agent | 22:00–06:00 |
+| Voice announcements | RajOS → Settings → Jarvis Reminder Agent | On |
+| Task notifications | RajOS → Settings → Jarvis Reminder Agent | On |
+| Alarms & reminders | Android → Apps → RajOS → Alarms & reminders | Allowed |
+| Notification channels | Android → Apps → RajOS → Notifications | 3 channels |
 
 ---
 
-## 14. Device Unlinking
+## 12. Privacy and cost
 
-### Step 14.1: Unlink from Laptop
-1. Open RajOS on phone → **Settings → Device connection → Unlink device**
-2. Confirm unlinking
-3. The phone will no longer receive notifications from your laptop
-4. Your laptop can still create reminders (they just won't reach this phone)
-
-### Step 14.2: Unlink from Account
-1. In RajOS web interface: **Settings → Account → Log out from all devices**
-2. Or delete your account (permanent, deletes all data)
+- Reminders are built on the phone with Android `AlarmManager` and shown with
+  `NotificationManager`.
+- Voice uses the phone's `TextToSpeech` engine. No audio leaves the device.
+- No SMS is sent. No call is placed. No credits are used.
+- The backend stores your tasks. The phone fetches them with your login token.
 
 ---
 
-## 15. Troubleshooting Common Issues
-
-| Issue | Solution |
-|-------|----------|
-| **No notifications** | Check POST_NOTIFICATIONS permission, battery optimization, quiet hours |
-| **Calls not placing** | Verify Twilio credentials, not quiet hours, consent given, number format +91 |
-| **FCM tokens not registering** | Ensure internet, check Firebase Server Key in .env, restart app |
-| **Reminders not triggering** | Check exact alarm permission, set alarm permission, disable battery optimization |
-| **Voice not speaking** | Check microphone permission, not silent mode, TTS engine installed |
-| **Sync failing** | Both devices on same network, check API URL, restart both devices |
-| **APK won't install** | Enable "Unknown sources", minimum API level 24 required |
-
----
-
-## 16. Quick Reference — Key Settings
-
-| Setting | Location | Default |
-|---------|----------|---------|
-| Quiet hours | RajOS → Settings → Quiet hours | 10 PM–7 AM UTC |
-| Voice announcements | RajOS → Settings → Voice Announcements | Off |
-| Push notifications | RajOS → Settings → Push Notifications | On |
-| Automated calls | RajOS → Settings → Automated calling | Off (requires Twilio) |
-| Exact alarm permission | Android → Apps → RajOS → Permissions → Exact alarms | — |
-| Notification channels | Settings → Apps → RajOS → Notifications | 3 channels |
-
----
-
-## 17. Need Help?
-
-- **Check the main README** for backend setup: `README.md`
-- **Review the verification report** for technical details: `docs/RAJOS_TWILIO_FINAL_VERIFICATION.md`
-- **GitHub Issues**: Report problems or feature requests
-- **OnePlus Community**: OnePlus forums for OxygenOS-specific help
-
----
-
-**Generated for RajOS V2 — Jarvis Android Companion Integration**
-**Do not run Gradle manually. Use GitHub Actions CI workflow for builds.**
-**All credentials (Twilio, Firebase) must be kept in `.env`, never committed to git.**
+**RajOS V2 — Jarvis Android Companion**

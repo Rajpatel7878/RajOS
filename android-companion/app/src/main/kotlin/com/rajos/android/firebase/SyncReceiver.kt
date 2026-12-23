@@ -4,32 +4,36 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.rajos.android.network.LocalNotificationService
 
+/**
+ * Restores pending reminder alarms after a reboot or an app update, using the
+ * persistent local reminder store (not in-memory state), then asks the worker
+ * to refresh from the backend when the network is available.
+ */
 class SyncReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
         Log.d("SyncReceiver", "Received: $action")
+        val appContext = context.applicationContext
 
         when (action) {
-            "android.intent.action.BOOT_COMPLETED" -> {
-                // System booted - recover state and reschedule pending reminders
-                Log.d("SyncReceiver", "System booted, recovering state")
-
-                // TODO: Reschedule pending reminders from database
-                // This would involve querying the persistent scheduler
-                // and re-registering alarms for due reminders
-
-                // Start the service for background sync
-                context.startService(Intent(context, SyncService::class.java))
-            }
-
-            "android.intent.action.MY_PACKAGE_REPLACED" -> {
-                // Package was replaced/reinstalled - re-register everything
-                Log.d("SyncReceiver", "Package replaced, re-registering")
-
-                // Re-register push subscription with backend
-                // This would be handled on first app launch after install
+            Intent.ACTION_BOOT_COMPLETED,
+            "android.intent.action.QUICKBOOT_POWERON",
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED -> {
+                try {
+                    LocalNotificationService.rescheduleAllFromStore(appContext)
+                } catch (e: Exception) {
+                    Log.w("SyncReceiver", "Could not restore alarms: ${e.message}")
+                }
+                try {
+                    SyncService.enqueueWork(appContext)
+                } catch (e: Exception) {
+                    Log.w("SyncReceiver", "Could not enqueue sync: ${e.message}")
+                }
             }
 
             else -> {

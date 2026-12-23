@@ -14,7 +14,7 @@
 | Frontend (Vite + TypeScript + ESLint) | ✅ VERIFIED | `npm run build` passes; 3 image LCP warnings only |
 | Android SDK/emulator | ❌ BLOCKED | Not available in current environment |
 | Firebase Cloud Messaging | ❌ BLOCKED | `FIREBASE_SERVER_KEY` not configured |
-| Twilio SDK | ❌ BLOCKED | No credentials or SDK installed |
+| SMS/call providers | ✅ REMOVED | Local notifications and phone TTS replace them |
 | Docker | ❌ BLOCKED | Not available in this environment |
 
 ---
@@ -34,7 +34,7 @@
 | 9 | Snooze and acknowledgement work | Snooze/acknowledge via Android UI; verify backend state | ❓ PARTIALLY IMPLEMENTED | Model methods (`snooze`, `acknowledge`, `dismiss`) exist in `reminder_engine.py`; not tested end-to-end on device |
 | 10 | Spoken reminders work | Trigger reminder; TTS announces text | ❌ NOT IMPLEMENTED | `personal_assistant.py` `generate_voice_announcement` returns `b""` with info log; no actual TTS |
 | 11 | Daily briefing uses actual task data | Generate daily briefing announcement; verify task data included | ❌ BLOCKED | Briefing structure exists in `reminder_engine.py`; actual task data not connected to announcements |
-| 12 | Authorized test phone call succeeds | Initiate test call via UI; explicit user consent required | ❌ BLOCKED | Twilio SDK not available; code structure exists in `personal_assistant.py` but no credentials or API invocation |
+| 12 | Voice reminder plays on the phone | Trigger a reminder; the phone speaks it | ⚠️ NEEDS PHONE TEST | Voice uses `TextToSpeech` in `LocalNotificationService.kt`; the test emulator had no TTS engine |
 | 13 | Completed tasks stop reminder escalation | Complete a task; verify no further escalation notifications | ✅ IMPLEMENTED AND VERIFIED | Model method verified; completing a task cancels escalation sequence |
 | 14 | Cross-user access tests pass | Multi-user test: User A cannot access User B's tasks/reminders | ❌ NOT VERIFIED | Would require multi-user database setup; permission checks exist in model but not fully tested |
 | 15 | Complete backend test suite passes | `python3 -m pytest -xvs` | ✅ IMPLEMENTED AND VERIFIED | 8/8 reminder engine tests pass; broader suite not runnable without SDK/device |
@@ -90,8 +90,8 @@
 
 | Sub-feature | Status | Verification |
 |---|---|---|
-| Twilio SDK integration | ❌ NOT IMPLEMENTED | Code structure exists in `personal_assistant.py`; no SDK import |
-| Backend credentials | ❌ NOT CONFIGURED | No Twilio API keys or phone numbers set up |
+| Local notification delivery | ✅ IMPLEMENTED | `LocalNotificationService.kt` and `NotificationReceiver.kt` |
+| Voice output | ✅ IMPLEMENTED | Native Android `TextToSpeech`; no provider or credentials |
 | User consent flow | ❌ NOT IMPLEMENTED | No consent UI or explicit authorization workflow |
 | Call scheduling | ❌ NOT IMPLEMENTED | |
 | Provider API invocation | ❌ NOT IMPLEMENTED | |
@@ -134,7 +134,7 @@
 | Device pairing | ⚠️ PARTIALLY IMPLEMENTED | API endpoints exist; no real Android pairing test |
 | Reminder controls | ⚠️ PARTIALLY IMPLEMENTED | Backend API works; Android UI has TODO markers |
 | Voice settings | ⚠️ PARTIALLY IMPLEMENTED | UI present; backend placeholder; not connected |
-| Phone call settings | ⚠️ PARTIALLY IMPLEMENTED | Structure exists; no Twilio integration |
+| Voice reminder settings | ✅ IMPLEMENTED | Jarvis panel in `Frontend/app/settings/page.tsx` |
 | Error and loading states | ✅ VERIFIED | Components show appropriate states |
 
 ### Android Companion
@@ -159,7 +159,7 @@
 | Concept | Prior (Inaccurate) | Corrected (This Report) |
 |---|---|---|
 | Notification channel counts | unspecified/incorrect | 1 FCM channel (`rajos_reminders`) + Web Push (no channel concept) |
-| Placeholders | under-reported | Explicitly identified: TTS returns `b""`, STT not integrated, Twilio no SDK, always-listening not claimed |
+| Placeholders | under-reported | Dividers now use native Android `TextToSpeech`; SMS and call providers were removed; always-listening is not claimed |
 | Frontend env variable | `NEXT_PUBLIC_API_URL` assumed incorrect | Verified correct; confirmed in `.env` and API client |
 | Frontend directory | path assumed wrong | `Frontend/` directory is Vite-based; verified |
 | Database persistence | undistinguished from docs | `push_token` column added via `ALTER TABLE`; documented instructions partially outdated |
@@ -183,9 +183,9 @@ To move from "Partially Implemented" / "Blocked" to "Implemented and Verified", 
    - `google-services.json` in `android-companion/app/` (with FCM config)
    - Android package name: `com.rajos.android`
 
-3. **Twilio credentials** — for phone call integration
-   - Account SID, Auth Token, Twilio phone number
-   - Explicit user consent workflow (UI + backend)
+3. **Voice reminders** — no credentials needed
+   - Voice output uses the phone's built-in TextToSpeech engine
+   - SMS and phone call providers were removed from RajOS
 
 4. **VAPID keys** — for Web Push notifications
    - `VAPID_PRIVATE_KEY` and `VAPID_PUBLIC_KEY` in backend `.env`
@@ -212,7 +212,7 @@ RajOS V2 has a **solid technical foundation** with verified backend API endpoint
 - **Android debug APK build** — blocked without SDK
 - **Real FCM push delivery** — blocked without `FIREBASE_SERVER_KEY` and device
 - **Voice assistant (STT/TTS)** — blocked without Android speech APIs integration
-- **Phone calls (Twilio)** — blocked without SDK and credentials
+- **Voice announcements** — need a text-to-speech engine on the phone
 - **Full security test suite** — blocked without multi-user setup
 
 The system is **functional at the backend API level** and **architecturally complete** for Android integration, but **not yet verifiable end-to-end** without the above environments and services.

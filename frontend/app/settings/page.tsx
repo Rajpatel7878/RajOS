@@ -1,8 +1,8 @@
-'use client';
+'use client'
 
-import { useEffect, useState } from 'react';
-import Link from 'next/link';
-import { motion } from 'framer-motion';
+import { useEffect, useState } from 'react'
+import Link from 'next/link'
+import { motion } from 'framer-motion'
 import {
   User,
   Cpu,
@@ -27,37 +27,61 @@ import {
   Loader2,
   AlertCircle,
   Smartphone,
-} from 'lucide-react';
-import { AppShell } from '@/components/app-shell';
-import { GlassCard } from '@/components/glass-card';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Switch } from '@/components/ui/switch';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Avatar, AvatarFallback } from '@/components/ui/avatar';
-import { cn } from '@/lib/utils';
-import { llmModels } from '@/lib/data';
+  Speaker,
+  AlertTriangle,
+  LayoutDashboard,
+  Repeat,
+  Calendar,
+  Clock,
+  RefreshCw,
+  CheckCircle2,
+} from 'lucide-react'
+import { AppShell } from '@/components/app-shell'
+import { GlassCard } from '@/components/glass-card'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { cn } from '@/lib/utils'
+import { llmModels } from '@/lib/data'
 import {
   fetchDigestPreferences,
   saveDigestPreferences,
   type DigestChannel,
   type DigestPreferences,
-} from '@/services/api/auth';
+} from '@/services/api/auth'
+import {
+  acknowledgeReminder,
+  dismissReminder,
+  fetchOverdueReminders,
+  fetchReminderHistory,
+  fetchReminderPreferences,
+  fetchReminderSummary,
+  fetchUpcomingReminders,
+  resetReminderPreferences,
+  snoozeReminder,
+  updateReminderPreferences,
+  type Reminder,
+  type ReminderPreferences,
+  type ReminderSummary,
+} from '@/services/api/reminders'
 
 const sections = [
   { id: 'profile', label: 'Profile', icon: User },
   { id: 'delivery', label: 'Task Delivery', icon: PhoneCall },
+  { id: 'jarvis', label: 'Jarvis Reminder Agent', icon: BrainCircuit },
   { id: 'models', label: 'AI Models', icon: Cpu },
   { id: 'api-keys', label: 'API Keys', icon: Key },
   { id: 'security', label: 'Security', icon: Shield },
   { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'preferences', label: 'Preferences', icon: Sliders },
-];
+]
 
 export default function SettingsPage() {
-  const [activeSection, setActiveSection] = useState('profile');
-  const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
+  const [activeSection, setActiveSection] = useState('profile')
+  const [showKeys, setShowKeys] = useState<Record<string, boolean>>({})
   const [enabledModels, setEnabledModels] = useState<Record<string, boolean>>({
     gpt4o: true,
     claude35: true,
@@ -65,56 +89,197 @@ export default function SettingsPage() {
     claude3op: false,
     llama3405: false,
     mistralL: true,
-  });
-  const [defaultModel, setDefaultModel] = useState('claude35');
+  })
+  const [defaultModel, setDefaultModel] = useState('claude35')
 
   // Daily task delivery (real backend preference: on/off + SMS/call channel)
-  const [digest, setDigest] = useState<DigestPreferences | null>(null);
-  const [digestLoading, setDigestLoading] = useState(true);
-  const [digestSaving, setDigestSaving] = useState(false);
-  const [digestError, setDigestError] = useState<string | null>(null);
-  const [digestSaved, setDigestSaved] = useState(false);
+  const [digest, setDigest] = useState<DigestPreferences | null>(null)
+  const [digestLoading, setDigestLoading] = useState(true)
+  const [digestSaving, setDigestSaving] = useState(false)
+  const [digestError, setDigestError] = useState<string | null>(null)
+  const [digestSaved, setDigestSaved] = useState(false)
 
-  const toggleKey = (id: string) => setShowKeys((p) => ({ ...p, [id]: !p[id] }));
+  // Jarvis Reminder Agent (persistent backend preferences + real reminder data)
+  const [prefs, setPrefs] = useState<ReminderPreferences | null>(null)
+  const [draft, setDraft] = useState<ReminderPreferences | null>(null)
+  const [jarvisLoading, setJarvisLoading] = useState(false)
+  const [jarvisSaving, setJarvisSaving] = useState(false)
+  const [jarvisError, setJarvisError] = useState<string | null>(null)
+  const [jarvisSaved, setJarvisSaved] = useState(false)
+  const [upcoming, setUpcoming] = useState<Reminder[]>([])
+  const [overdue, setOverdue] = useState<Reminder[]>([])
+  const [history, setHistory] = useState<Reminder[]>([])
+  const [summary, setSummary] = useState<ReminderSummary | null>(null)
+  const [resetConfirm, setResetConfirm] = useState(false)
+  const [actionBusyId, setActionBusyId] = useState<number | null>(null)
+
+  const toggleKey = (id: string) => setShowKeys((p) => ({ ...p, [id]: !p[id] }))
+
+  const loadJarvis = async () => {
+    setJarvisLoading(true)
+    setJarvisError(null)
+    try {
+      const [nextPrefs, nextUpcoming, nextOverdue, nextHistory, nextSummary] = await Promise.all([
+        fetchReminderPreferences(),
+        fetchUpcomingReminders(),
+        fetchOverdueReminders(),
+        fetchReminderHistory(50),
+        fetchReminderSummary(),
+      ])
+      setPrefs(nextPrefs)
+      setDraft(nextPrefs)
+      setUpcoming(nextUpcoming)
+      setOverdue(nextOverdue)
+      setHistory(nextHistory)
+      setSummary(nextSummary)
+    } catch (err) {
+      setJarvisError(err instanceof Error ? err.message : 'Failed to load reminder settings')
+    } finally {
+      setJarvisLoading(false)
+    }
+  }
 
   useEffect(() => {
-    let cancelled = false;
+    if (activeSection === 'jarvis' && !prefs && !jarvisLoading) {
+      loadJarvis()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSection])
+
+  const setDraftField = <K extends keyof ReminderPreferences,>(key: K, value: ReminderPreferences[K]) => {
+    setDraft((prev) => (prev ? { ...prev, [key]: value } : prev))
+    setJarvisSaved(false)
+  }
+
+  const saveJarvis = async () => {
+    if (!draft || jarvisSaving) return
+    setJarvisSaving(true)
+    setJarvisError(null)
+    setJarvisSaved(false)
+    try {
+      const saved = await updateReminderPreferences({
+        master_enabled: draft.master_enabled,
+        task_notifications: draft.task_notifications,
+        voice_reminders: draft.voice_reminders,
+        daily_briefing: draft.daily_briefing,
+        overdue_reminders: draft.overdue_reminders,
+        upcoming_alerts: draft.upcoming_alerts,
+        recurring_reminders: draft.recurring_reminders,
+        morning_briefing_time: draft.morning_briefing_time,
+        evening_summary_time: draft.evening_summary_time,
+        lead_time_minutes: Number(draft.lead_time_minutes),
+        quiet_hours_start: draft.quiet_hours_start,
+        quiet_hours_end: draft.quiet_hours_end,
+        max_attempts: Number(draft.max_attempts),
+        repeat_interval_minutes: Number(draft.repeat_interval_minutes),
+        timezone: draft.timezone,
+      })
+      setPrefs(saved)
+      setDraft(saved)
+      setJarvisSaved(true)
+      const [nextUpcoming, nextOverdue, nextSummary] = await Promise.all([
+        fetchUpcomingReminders(),
+        fetchOverdueReminders(),
+        fetchReminderSummary(),
+      ])
+      setUpcoming(nextUpcoming)
+      setOverdue(nextOverdue)
+      setSummary(nextSummary)
+    } catch (err) {
+      setJarvisError(err instanceof Error ? err.message : 'Failed to save reminder settings')
+    } finally {
+      setJarvisSaving(false)
+    }
+  }
+
+  const resetJarvis = async () => {
+    if (jarvisSaving) return
+    setJarvisSaving(true)
+    setJarvisError(null)
+    setJarvisSaved(false)
+    try {
+      const restored = await resetReminderPreferences()
+      setPrefs(restored)
+      setDraft(restored)
+      setResetConfirm(false)
+      setJarvisSaved(true)
+    } catch (err) {
+      setJarvisError(err instanceof Error ? err.message : 'Failed to reset reminder settings')
+    } finally {
+      setJarvisSaving(false)
+    }
+  }
+
+  const runReminderAction = async (id: number, action: 'snooze' | 'acknowledge' | 'dismiss') => {
+    if (actionBusyId !== null) return
+    setActionBusyId(id)
+    setJarvisError(null)
+    try {
+      if (action === 'snooze') await snoozeReminder(id, 10)
+      else if (action === 'acknowledge') await acknowledgeReminder(id)
+      else await dismissReminder(id)
+      await loadJarvis()
+    } catch (err) {
+      setJarvisError(err instanceof Error ? err.message : 'Could not update the reminder')
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
+  const formatWhen = (iso: string | null | undefined) => {
+    if (!iso) return '—'
+    const date = new Date(iso)
+    return Number.isNaN(date.getTime()) ? iso : date.toLocaleString()
+  }
+
+  const reminderEnabledKeys: { key: keyof ReminderPreferences; label: string; desc: string; icon: typeof Bell }[] = [
+    { key: 'master_enabled', label: 'Jarvis Agent', desc: 'Master switch for all reminders', icon: BrainCircuit },
+    { key: 'task_notifications', label: 'Task Notifications', desc: 'Local notifications for tasks', icon: Bell },
+    { key: 'voice_reminders', label: 'Voice Reminders', desc: 'Spoken with Android TextToSpeech', icon: Speaker },
+    { key: 'daily_briefing', label: 'Daily Briefing', desc: 'Morning and evening summaries', icon: LayoutDashboard },
+    { key: 'overdue_reminders', label: 'Overdue Reminders', desc: 'Remind about overdue tasks', icon: AlertTriangle },
+    { key: 'upcoming_alerts', label: 'Upcoming Deadline Alerts', desc: 'Alert before due time', icon: Calendar },
+    { key: 'recurring_reminders', label: 'Recurring Reminders', desc: 'Repeat daily, weekly or monthly', icon: Repeat },
+  ]
+
+  useEffect(() => {
+    let cancelled = false
     fetchDigestPreferences()
       .then((data) => {
-        if (!cancelled) setDigest(data);
+        if (!cancelled) setDigest(data)
       })
       .catch((err) => {
         if (!cancelled) {
-          setDigestError(err instanceof Error ? err.message : 'Failed to load delivery settings');
+          setDigestError(err instanceof Error ? err.message : 'Failed to load delivery settings')
         }
       })
       .finally(() => {
-        if (!cancelled) setDigestLoading(false);
-      });
+        if (!cancelled) setDigestLoading(false)
+      })
     return () => {
-      cancelled = true;
-    };
-  }, []);
+      cancelled = true
+    }
+  }, [])
 
   const persistDigest = async (patch: { enabled?: boolean; channel?: DigestChannel }) => {
-    if (!digest || digestSaving) return;
-    const previous = digest;
-    const next = { ...digest, ...patch };
-    setDigest(next);
-    setDigestSaving(true);
-    setDigestError(null);
-    setDigestSaved(false);
+    if (!digest || digestSaving) return
+    const previous = digest
+    const next = { ...digest, ...patch }
+    setDigest(next)
+    setDigestSaving(true)
+    setDigestError(null)
+    setDigestSaved(false)
     try {
-      const saved = await saveDigestPreferences({ enabled: next.enabled, channel: next.channel });
-      setDigest(saved);
-      setDigestSaved(true);
+      const saved = await saveDigestPreferences({ enabled: next.enabled, channel: next.channel })
+      setDigest(saved)
+      setDigestSaved(true)
     } catch (err) {
-      setDigest(previous);
-      setDigestError(err instanceof Error ? err.message : 'Failed to save delivery settings');
+      setDigest(previous)
+      setDigestError(err instanceof Error ? err.message : 'Failed to save delivery settings')
     } finally {
-      setDigestSaving(false);
+      setDigestSaving(false)
     }
-  };
+  }
 
   return (
     <AppShell>
@@ -209,7 +374,7 @@ export default function SettingsPage() {
                 <div>
                   <h3 className="mb-1 font-semibold text-white">Daily Task Delivery</h3>
                   <p className="text-sm text-muted-foreground">
-                    Get today&apos;s tasks every morning by SMS, an automated voice call, or both.
+                    Your RajOS Android app delivers today's tasks as local notifications and optional spoken announcements. No SMS or phone calls are used.
                   </p>
                 </div>
                 {digest?.phone && (
@@ -234,7 +399,7 @@ export default function SettingsPage() {
                     <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/20 bg-amber-400/5 p-4">
                       <p className="flex items-center gap-2 text-xs text-amber-200">
                         <AlertCircle className="h-4 w-4 shrink-0" />
-                        No phone number connected — daily delivery needs a verified number.
+                        No phone number connected — daily delivery needs a verified number. Reminder notifications still work without a phone number.
                       </p>
                       <Link href="/auth/phone-link">
                         <Button size="sm" variant="outline" className="border-amber-400/30 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20 hover:text-white">
@@ -248,7 +413,7 @@ export default function SettingsPage() {
                     <div className="flex items-center gap-3">
                       <Bell className="h-4 w-4 text-sky-400" />
                       <div>
-                        <p className="text-sm font-medium text-white">Daily SMS &amp; call delivery</p>
+                        <p className="text-sm font-medium text-white">Daily local task delivery</p>
                         <p className="text-xs text-muted-foreground">
                           Delivered at {String(digest.hour_utc).padStart(2, '0')}:00 UTC
                           {digest.scheduler_enabled ? '' : ' — the scheduled job is disabled on this server'}
@@ -266,11 +431,11 @@ export default function SettingsPage() {
                     <Label className="mb-3 block text-sm text-white">Delivery channel</Label>
                     <div className="grid gap-3 sm:grid-cols-3">
                       {[
-                        { id: 'sms' as DigestChannel, label: 'SMS', desc: 'Tasks as a text message', icon: MessageSquare },
-                        { id: 'call' as DigestChannel, label: 'Voice call', desc: 'Automated call reads them out', icon: PhoneCall },
-                        { id: 'both' as DigestChannel, label: 'Both', desc: 'Text message and a call', icon: Layers },
+                        { id: 'notifications' as DigestChannel, label: 'Notifications', desc: 'Local Android notification', icon: Bell },
+                        { id: 'voice' as DigestChannel, label: 'Voice', desc: 'Spoken by Android TextToSpeech', icon: Speaker },
+                        { id: 'both' as DigestChannel, label: 'Both', desc: 'Notification and spoken summary', icon: Layers },
                       ].map((option) => {
-                        const active = digest.channel === option.id;
+                        const active = digest.channel === option.id
                         return (
                           <button
                             key={option.id}
@@ -291,7 +456,7 @@ export default function SettingsPage() {
                             <span className="text-sm font-medium text-white">{option.label}</span>
                             <span className="text-xs text-muted-foreground">{option.desc}</span>
                           </button>
-                        );
+                        )
                       })}
                     </div>
                   </div>
@@ -302,6 +467,426 @@ export default function SettingsPage() {
                     </p>
                   )}
                 </>
+              )}
+            </GlassCard>
+          )}
+
+          {/* Jarvis Reminder Agent */}
+          {activeSection === 'jarvis' && (
+            <GlassCard hover={false} className="p-6">
+              <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h3 className="mb-1 font-semibold text-white">Jarvis Reminder Agent</h3>
+                  <p className="text-sm text-muted-foreground">
+                    Local reminders and voice announcements for your tasks. Settings are saved to your account and synced to the Android app.
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={loadJarvis}
+                  disabled={jarvisLoading}
+                  className="border-white/15 bg-white/[0.03] text-white hover:bg-white/[0.08]"
+                >
+                  <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', jarvisLoading && 'animate-spin')} />
+                  Refresh
+                </Button>
+              </div>
+
+              {jarvisLoading && !draft ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin text-sky-400" /> Loading reminder settings…
+                </div>
+              ) : !draft ? (
+                <div className="rounded-xl border border-red-400/20 bg-red-500/5 p-4">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                    <div className="flex-1">
+                      <p className="text-xs text-red-200">{jarvisError || 'Could not load reminder settings.'}</p>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={loadJarvis}
+                        className="mt-3 border-white/15 bg-white/[0.03] text-white hover:bg-white/[0.08]"
+                      >
+                        Try again
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {/* Agent status from saved preferences */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+                    <div className="flex items-center gap-3">
+                      <span
+                        className={cn(
+                          'h-2.5 w-2.5 rounded-full',
+                          draft.master_enabled ? 'bg-emerald-400' : 'bg-amber-400'
+                        )}
+                      />
+                      <div>
+                        <p className="text-sm font-medium text-white">
+                          {draft.master_enabled ? 'Reminder agent active' : 'Reminder agent paused'}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {draft.master_enabled
+                            ? 'Upcoming task deadlines are scheduled as reminders.'
+                            : 'No new reminders are scheduled while the master switch is off.'}
+                        </p>
+                      </div>
+                    </div>
+                    <Switch
+                      checked={draft.master_enabled}
+                      disabled={jarvisSaving}
+                      onCheckedChange={(v) => {
+                        setDraft((prev) => (prev ? { ...prev, master_enabled: v } : prev))
+                        setJarvisSaved(false)
+                      }}
+                    />
+                  </div>
+
+                  {/* Real sync and reminder facts */}
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+                      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <Clock className="h-3.5 w-3.5" /> Last successful sync
+                      </p>
+                      <p className="mt-1 text-sm font-medium text-white">{formatWhen(summary?.last_sync_at || prefs?.last_sync_at)}</p>
+                    </div>
+                    <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+                      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <Calendar className="h-3.5 w-3.5" /> Next scheduled reminder
+                      </p>
+                      <p className="mt-1 text-sm font-medium text-white">{formatWhen(summary?.next_reminder)}</p>
+                    </div>
+                    <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+                      <p className="text-xs text-muted-foreground">Upcoming reminders</p>
+                      <p className="mt-1 text-sm font-medium text-sky-300">{upcoming.length}</p>
+                    </div>
+                    <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+                      <p className="text-xs text-muted-foreground">Overdue reminders</p>
+                      <p className="mt-1 text-sm font-medium text-red-400">{overdue.length}</p>
+                    </div>
+                  </div>
+
+                  {/* Feature switches */}
+                  <div>
+                    <Label className="mb-3 block text-sm text-white">Reminder Controls</Label>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {reminderEnabledKeys.map((option) => {
+                        const checked = Boolean(draft[option.key])
+                        return (
+                          <div
+                            key={option.key}
+                            className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] p-3"
+                          >
+                            <div className="flex items-center gap-3">
+                              <option.icon className={cn('h-4 w-4', checked ? 'text-sky-400' : 'text-muted-foreground')} />
+                              <div>
+                                <p className="text-sm font-medium text-white">{option.label}</p>
+                                <p className="text-xs text-muted-foreground">{option.desc}</p>
+                              </div>
+                            </div>
+                            <Switch
+                              checked={checked}
+                              disabled={jarvisSaving}
+                              onCheckedChange={(v) => {
+                                setDraft((prev) => (prev ? { ...prev, [option.key]: v } : prev))
+                                setJarvisSaved(false)
+                              }}
+                            />
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Timing and limits */}
+                  <div>
+                    <Label className="mb-3 block text-sm text-white">Reminder Settings</Label>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <Label className="mb-1 text-xs text-muted-foreground">Morning briefing at</Label>
+                        <Input
+                          type="time"
+                          value={draft.morning_briefing_time}
+                          disabled={jarvisSaving}
+                          onChange={(e) => setDraftField('morning_briefing_time', e.target.value)}
+                          className="mt-1.5 w-full border-white/10 bg-white/[0.02]"
+                        />
+                      </div>
+                      <div>
+                        <Label className="mb-1 text-xs text-muted-foreground">Evening summary at</Label>
+                        <Input
+                          type="time"
+                          value={draft.evening_summary_time}
+                          disabled={jarvisSaving}
+                          onChange={(e) => setDraftField('evening_summary_time', e.target.value)}
+                          className="mt-1.5 w-full border-white/10 bg-white/[0.02]"
+                        />
+                      </div>
+                      <div>
+                        <Label className="mb-1 text-xs text-muted-foreground">Default reminder lead time (minutes before)</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={1440}
+                          value={draft.lead_time_minutes}
+                          disabled={jarvisSaving}
+                          onChange={(e) => setDraftField('lead_time_minutes', Number(e.target.value))}
+                          className="mt-1.5 w-full border-white/10 bg-white/[0.02]"
+                        />
+                      </div>
+                      <div>
+                        <Label className="mb-1 text-xs text-muted-foreground">Max reminder attempts</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={draft.max_attempts}
+                          disabled={jarvisSaving}
+                          onChange={(e) => setDraftField('max_attempts', Number(e.target.value))}
+                          className="mt-1.5 w-full border-white/10 bg-white/[0.02]"
+                        />
+                      </div>
+                      <div>
+                        <Label className="mb-1 text-xs text-muted-foreground">Repeat interval after a failed attempt (minutes)</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={1440}
+                          value={draft.repeat_interval_minutes}
+                          disabled={jarvisSaving}
+                          onChange={(e) => setDraftField('repeat_interval_minutes', Number(e.target.value))}
+                          className="mt-1.5 w-full border-white/10 bg-white/[0.02]"
+                        />
+                      </div>
+                      <div>
+                        <Label className="mb-1 text-xs text-muted-foreground">Quiet hours start</Label>
+                        <Input
+                          type="time"
+                          value={draft.quiet_hours_start ?? ''}
+                          disabled={jarvisSaving}
+                          onChange={(e) => setDraftField('quiet_hours_start', e.target.value || null)}
+                          className="mt-1.5 w-full border-white/10 bg-white/[0.02]"
+                        />
+                      </div>
+                      <div>
+                        <Label className="mb-1 text-xs text-muted-foreground">Quiet hours end</Label>
+                        <Input
+                          type="time"
+                          value={draft.quiet_hours_end ?? ''}
+                          disabled={jarvisSaving}
+                          onChange={(e) => setDraftField('quiet_hours_end', e.target.value || null)}
+                          className="mt-1.5 w-full border-white/10 bg-white/[0.02]"
+                        />
+                      </div>
+                      <div>
+                        <Label className="mb-1 text-xs text-muted-foreground">Timezone (IANA name)</Label>
+                        <Input
+                          value={draft.timezone}
+                          disabled={jarvisSaving}
+                          placeholder="Asia/Kolkata"
+                          onChange={(e) => setDraftField('timezone', e.target.value)}
+                          className="mt-1.5 w-full border-white/10 bg-white/[0.02]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Upcoming reminders */}
+                  <div>
+                    <Label className="mb-3 block text-sm text-white">Upcoming Reminders</Label>
+                    <div className="space-y-2">
+                      {upcoming.length === 0 ? (
+                        <p className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-xs text-muted-foreground">
+                          No upcoming reminders.
+                        </p>
+                      ) : (
+                        upcoming.slice(0, 8).map((reminder) => (
+                          <div
+                            key={reminder.id}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-sm text-white">{reminder.message}</p>
+                              <p className="text-xs text-muted-foreground">
+                                {formatWhen(reminder.trigger_time)} · {reminder.kind}
+                                {reminder.task_title ? ` · ${reminder.task_title}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 gap-2">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={actionBusyId !== null || jarvisSaving}
+                                onClick={() => runReminderAction(reminder.id, 'snooze')}
+                                className="border-white/15 bg-white/[0.03] text-xs text-white hover:bg-white/[0.08]"
+                              >
+                                Snooze 10m
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={actionBusyId !== null || jarvisSaving}
+                                onClick={() => runReminderAction(reminder.id, 'dismiss')}
+                                className="text-xs text-red-400 hover:bg-red-500/10 hover:text-red-300"
+                              >
+                                Dismiss
+                              </Button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Overdue reminders */}
+                  <div>
+                    <Label className="mb-3 block text-sm text-white">Overdue Reminders</Label>
+                    <div className="space-y-2">
+                      {overdue.length === 0 ? (
+                        <p className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-xs text-muted-foreground">
+                          No overdue reminders.
+                        </p>
+                      ) : (
+                        overdue.slice(0, 8).map((reminder) => (
+                          <div
+                            key={reminder.id}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-400/15 bg-red-500/[0.03] p-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-sm text-white">{reminder.message}</p>
+                              <p className="text-xs text-red-300/80">
+                                Was due {formatWhen(reminder.trigger_time)}
+                                {reminder.task_title ? ` · ${reminder.task_title}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 gap-2">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={actionBusyId !== null || jarvisSaving}
+                                onClick={() => runReminderAction(reminder.id, 'snooze')}
+                                className="border-white/15 bg-white/[0.03] text-xs text-white hover:bg-white/[0.08]"
+                              >
+                                Snooze 10m
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={actionBusyId !== null || jarvisSaving}
+                                onClick={() => runReminderAction(reminder.id, 'acknowledge')}
+                                className="border-emerald-400/30 bg-emerald-400/10 text-xs text-emerald-300 hover:bg-emerald-400/20"
+                              >
+                                Acknowledge
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={actionBusyId !== null || jarvisSaving}
+                                onClick={() => runReminderAction(reminder.id, 'dismiss')}
+                                className="text-xs text-red-400 hover:bg-red-500/10 hover:text-red-300"
+                              >
+                                Dismiss
+                              </Button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Reminder activity / history */}
+                  <div>
+                    <Label className="mb-3 block text-sm text-white">Reminder Activity</Label>
+                    <div className="space-y-2">
+                      {history.length === 0 ? (
+                        <p className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-xs text-muted-foreground">
+                          No reminder activity yet. Create a task with a due date to schedule a reminder.
+                        </p>
+                      ) : (
+                        history.slice(0, 10).map((reminder) => (
+                          <div
+                            key={reminder.id}
+                            className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-xs text-white">{reminder.message}</p>
+                              <p className="text-[11px] text-muted-foreground">
+                                {formatWhen(reminder.trigger_time)}
+                                {reminder.task_title ? ` · ${reminder.task_title}` : ''}
+                              </p>
+                            </div>
+                            <Badge variant="outline" className="shrink-0 border-white/15 bg-white/5 text-[10px] text-muted-foreground">
+                              {reminder.status}
+                            </Badge>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  {(jarvisError || jarvisSaved) && (
+                    <p className={cn('flex items-center gap-1.5 text-xs', jarvisError ? 'text-red-400' : 'text-emerald-400')}>
+                      {jarvisError ? (
+                        <AlertCircle className="h-3.5 w-3.5" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      )}
+                      {jarvisError || 'Reminder settings saved.'}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-3">
+                    {resetConfirm ? (
+                      <>
+                        <span className="text-xs text-amber-300">Reset all reminder settings to defaults?</span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={jarvisSaving}
+                          onClick={() => setResetConfirm(false)}
+                          className="border-white/15 bg-white/[0.03] text-white hover:bg-white/[0.08]"
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={jarvisSaving}
+                          onClick={resetJarvis}
+                          className="bg-red-500/80 text-white hover:bg-red-500"
+                        >
+                          {jarvisSaving ? 'Resetting…' : 'Confirm reset'}
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={jarvisSaving}
+                        onClick={() => setResetConfirm(true)}
+                        className="border-white/15 bg-white/[0.03] text-white hover:bg-white/[0.08]"
+                      >
+                        Reset settings
+                      </Button>
+                    )}
+                    <Button
+                      onClick={saveJarvis}
+                      disabled={jarvisSaving || !draft}
+                      className="bg-gradient-to-r from-sky-500 to-cyan-500 text-white hover:from-sky-400 hover:to-cyan-400"
+                    >
+                      {jarvisSaving ? (
+                        <>
+                          <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> Saving…
+                        </>
+                      ) : (
+                        'Save settings'
+                      )}
+                    </Button>
+                  </div>
+                </div>
               )}
             </GlassCard>
           )}
@@ -381,12 +966,7 @@ export default function SettingsPage() {
               <p className="mb-6 text-sm text-muted-foreground">Connect your LLM provider accounts. Keys are encrypted and never exposed.</p>
 
               <div className="space-y-3">
-                {[
-                  { id: 'openai', name: 'OpenAI', key: 'sk-proj-9f2a...c4e8', connected: true },
-                  { id: 'anthropic', name: 'Anthropic', key: 'sk-ant-3b7c...d9f1', connected: true },
-                  { id: 'google', name: 'Google AI', key: 'AIzaSyH4k2...mN8pQ', connected: true },
-                  { id: 'mistral', name: 'Mistral', key: '—', connected: false },
-                ].map((provider) => (
+                {[{ id: 'openai', name: 'OpenAI', key: 'sk-proj-9f2a...c4e8', connected: true }, { id: 'anthropic', name: 'Anthropic', key: 'sk-ant-3b7c...d9f1', connected: true }, { id: 'google', name: 'Google AI', key: 'AIzaSyH4k2...mN8pQ', connected: true }, { id: 'mistral', name: 'Mistral', key: '—', connected: false }].map((provider) => (
                   <div key={provider.id} className="flex items-center gap-4 rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
                     <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.02]">
                       <Key className="h-5 w-5 text-sky-400" />
@@ -430,13 +1010,7 @@ export default function SettingsPage() {
                 <p className="mb-6 text-sm text-muted-foreground">Protect your account and data.</p>
 
                 <div className="space-y-4">
-                  {[
-                    { label: 'Two-Factor Authentication', desc: 'Require a verification code at sign-in', enabled: true },
-                    { label: 'Biometric Lock', desc: 'Lock RajOS with fingerprint or face ID', enabled: true },
-                    { label: 'Session Timeout', desc: 'Auto-sign-out after 30 minutes of inactivity', enabled: false },
-                    { label: 'Audit Logging', desc: 'Track all AI actions and data access', enabled: true },
-                    { label: 'Data Encryption at Rest', desc: 'AES-256 encryption for stored data', enabled: true },
-                  ].map((item) => (
+                  {[{ label: 'Two-Factor Authentication', desc: 'Require a verification code at sign-in', enabled: true }, { label: 'Biometric Lock', desc: 'Lock RajOS with fingerprint or face ID', enabled: true }, { label: 'Session Timeout', desc: 'Auto-sign-out after 30 minutes of inactivity', enabled: false }, { label: 'Audit Logging', desc: 'Track all AI actions and data access', enabled: true }, { label: 'Data Encryption at Rest', desc: 'AES-256 encryption for stored data', enabled: true }].map((item) => (
                     <div key={item.label} className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
                       <div className="flex items-center gap-3">
                         <Shield className="h-4 w-4 text-sky-400" />
@@ -455,10 +1029,7 @@ export default function SettingsPage() {
                 <h3 className="mb-1 font-semibold text-white">Active Sessions</h3>
                 <p className="mb-4 text-sm text-muted-foreground">Devices currently signed in to your account.</p>
                 <div className="space-y-3">
-                  {[
-                    { device: 'MacBook Pro · Chrome', location: 'San Francisco, CA', current: true },
-                    { device: 'iPhone 15 Pro · Safari', location: 'San Francisco, CA', current: false },
-                  ].map((session) => (
+                  {[{ device: 'MacBook Pro · Chrome', location: 'San Francisco, CA', current: true }, { device: 'iPhone 15 Pro · Safari', location: 'San Francisco, CA', current: false }].map((session) => (
                     <div key={session.device} className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
                       <div className="flex items-center gap-3">
                         <Monitor className="h-4 w-4 text-muted-foreground" />
@@ -488,11 +1059,7 @@ export default function SettingsPage() {
               <div>
                 <Label className="mb-3 block text-sm text-white">Theme</Label>
                 <div className="grid grid-cols-3 gap-3">
-                  {[
-                    { id: 'dark', label: 'Dark', icon: Moon, active: true },
-                    { id: 'light', label: 'Light', icon: Sun, active: false },
-                    { id: 'system', label: 'System', icon: Monitor, active: false },
-                  ].map((theme) => (
+                  {[{ id: 'dark', label: 'Dark', icon: Moon, active: true }, { id: 'light', label: 'Light', icon: Sun, active: false }, { id: 'system', label: 'System', icon: Monitor, active: false }].map((theme) => (
                     <button
                       key={theme.id}
                       className={cn(
@@ -527,11 +1094,7 @@ export default function SettingsPage() {
               </div>
 
               <div className="mt-6 space-y-4">
-                {[
-                  { label: 'Reduced Motion', desc: 'Minimize animations and transitions', enabled: false },
-                  { label: 'Glassmorphism Effects', desc: 'Enable frosted glass blur on panels', enabled: true },
-                  { label: 'Compact Mode', desc: 'Reduce spacing for more content per screen', enabled: false },
-                ].map((item) => (
+                {[{ label: 'Reduced Motion', desc: 'Minimize animations and transitions', enabled: false }, { label: 'Glassmorphism Effects', desc: 'Enable frosted glass blur on panels', enabled: true }, { label: 'Compact Mode', desc: 'Reduce spacing for more content per screen', enabled: false }].map((item) => (
                   <div key={item.label} className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
                     <div>
                       <p className="text-sm font-medium text-white">{item.label}</p>
@@ -551,14 +1114,7 @@ export default function SettingsPage() {
               <p className="mb-6 text-sm text-muted-foreground">Configure how your AI operating system behaves.</p>
 
               <div className="space-y-4">
-                {[
-                  { label: 'Proactive Suggestions', desc: 'RajOS suggests actions based on your patterns', icon: Sparkles, enabled: true },
-                  { label: 'Auto-Save Conversations', desc: 'Automatically store all chat history to memory', icon: BrainCircuit, enabled: true },
-                  { label: 'Real-time Agent Monitoring', desc: 'Show live agent activity in the sidebar', icon: Zap, enabled: true },
-                  { label: 'Smart Notifications', desc: 'Only notify for high-priority agent events', icon: Bell, enabled: true },
-                  { label: 'Auto-Index Uploads', desc: 'Automatically add uploaded files to knowledge base', icon: Globe, enabled: true },
-                  { label: 'Memory Retention', desc: 'Keep memories indefinitely (disable for 90-day limit)', icon: BrainCircuit, enabled: true },
-                ].map((item) => (
+                {[{ label: 'Proactive Suggestions', desc: 'RajOS suggests actions based on your patterns', icon: Sparkles, enabled: true }, { label: 'Auto-Save Conversations', desc: 'Automatically store all chat history to memory', icon: BrainCircuit, enabled: true }, { label: 'Real-time Agent Monitoring', desc: 'Show live agent activity in the sidebar', icon: Zap, enabled: true }, { label: 'Smart Notifications', desc: 'Only notify for high-priority agent events', icon: Bell, enabled: true }, { label: 'Auto-Index Uploads', desc: 'Automatically add uploaded files to knowledge base', icon: Globe, enabled: true }, { label: 'Memory Retention', desc: 'Keep memories indefinitely (disable for 90-day limit)', icon: BrainCircuit, enabled: true }].map((item) => (
                   <div key={item.label} className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
                     <div className="flex items-center gap-3">
                       <item.icon className="h-4 w-4 text-sky-400" />
@@ -580,5 +1136,5 @@ export default function SettingsPage() {
         </motion.div>
       </div>
     </AppShell>
-  );
+  )
 }

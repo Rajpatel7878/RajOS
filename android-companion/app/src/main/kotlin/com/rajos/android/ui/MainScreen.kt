@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,6 +48,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.rajos.android.network.PhoneOtpRepository
+import com.rajos.android.network.ReminderStore
+import com.rajos.android.network.ReminderSyncRepository
+import com.rajos.android.network.ReminderTime
+import com.rajos.android.network.VoiceAnnouncer
+import org.json.JSONObject
 
 /** Which form the authentication dialog shows. */
 enum class AuthMode { LOGIN, SIGN_UP }
@@ -57,6 +65,8 @@ fun MainScreen(
     authMode: AuthMode,
     authInProgress: Boolean,
     authError: String?,
+    syncVersion: Int,
+    syncStatus: String?,
     onLoginClicked: () -> Unit,
     onSignUpClicked: () -> Unit,
     onAuthModeChange: (AuthMode) -> Unit,
@@ -68,12 +78,23 @@ fun MainScreen(
     val context = LocalContext.current
 
     // Bitmask of granted permissions, see checkAllPermissions()
-    val permissionsStatus by remember { mutableIntStateOf(checkAllPermissions(context)) }
+    val permissionsStatus by remember(syncVersion) { mutableIntStateOf(checkAllPermissions(context)) }
     val allPermissionsGranted = permissionsStatus == ALL_PERMISSIONS
 
-    var voiceAnnouncements by remember { mutableStateOf(true) }
-    var pushNotifications by remember { mutableStateOf(true) }
-    var quietHours by remember { mutableStateOf(false) }
+    // Persistent local settings, refreshed after every sync.
+    var voiceAnnouncements by remember(syncVersion) { mutableStateOf(ReminderStore.isVoiceEnabled(context)) }
+    var pushNotifications by remember(syncVersion) { mutableStateOf(ReminderStore.isNotificationsEnabled(context)) }
+    var quietHours by remember(syncVersion) {
+        mutableStateOf(ReminderStore.getString(context, ReminderStore.KEY_QUIET_START, null) != null)
+    }
+    val storedReminders = remember(syncVersion) {
+        ReminderStore.loadReminders(context).sortedBy { it.triggerAt }
+    }
+    val lastSyncAt = remember(syncVersion) { ReminderStore.lastSyncAt(context) }
+
+    fun persistPreference(patch: JSONObject) {
+        ReminderSyncRepository.updatePreferenceAsync(context, patch)
+    }
 
     if (authDialogVisible) {
         AuthDialog(
@@ -108,11 +129,7 @@ fun MainScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = if (permissionsStatus and PERMISSION_NOTIFICATIONS == 0) {
-                            "\u26A0\uFE0F Notification permission is required for reminders. Please enable it in settings."
-                        } else {
-                            "\u26A0\uFE0F Some permissions are required for full functionality. Please enable them in settings."
-                        },
+                        text = "\u26A0\uFE0F Notification permission is required for reminders. Please enable it in settings.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -150,7 +167,23 @@ fun MainScreen(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = allPermissionsGranted && loggedInEmail != null
                 ) {
-                    Text("Connect Device")
+                    Text("Sync Reminders")
+                }
+
+                if (!syncStatus.isNullOrBlank()) {
+                    Text(
+                        text = syncStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+                if (lastSyncAt > 0L) {
+                    Text(
+                        text = "Last sync: ${ReminderTime.formatLocal(lastSyncAt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                 }
 
                 if (!allPermissionsGranted) {
@@ -193,6 +226,8 @@ fun MainScreen(
             }
         }
 
+        PhoneSignInCard()
+
         // Reminders section
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -205,18 +240,34 @@ fun MainScreen(
                 )
                 Spacer(modifier = Modifier.height(16.dp))
 
-                if (!allPermissionsGranted) {
+                if (storedReminders.isEmpty()) {
                     Text(
-                        text = "\u26A0\uFE0F Connect a device and enable permissions to see reminders",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                } else {
-                    // TODO: Display active reminders from API
-                    Text(
-                        text = "No active reminders",
+                        text = if (loggedInEmail == null) {
+                            "Sign in and sync to see reminders"
+                        } else {
+                            "No active reminders"
+                        },
                         style = MaterialTheme.typography.bodyMedium
                     )
+                } else {
+                    storedReminders.take(6).forEach { reminder ->
+                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                            Text(
+                                text = reminder.title,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = reminder.message,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                text = ReminderTime.formatLocal(reminder.triggerAt),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    }
                 }
             }
         }
@@ -235,31 +286,163 @@ fun MainScreen(
 
                 SettingRow(
                     title = "Voice Announcements",
-                    subtitle = "Spoken reminders and briefings",
+                    subtitle = "Spoken with local TextToSpeech",
                     checked = voiceAnnouncements,
                     enabled = allPermissionsGranted,
-                    onCheckedChange = { voiceAnnouncements = it }
+                    onCheckedChange = { checked ->
+                        voiceAnnouncements = checked
+                        ReminderStore.setBool(context, ReminderStore.KEY_VOICE_ENABLED, checked)
+                        if (!checked) VoiceAnnouncer.stop()
+                        persistPreference(JSONObject().put("voice_reminders", checked))
+                    }
                 )
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
                 SettingRow(
-                    title = "Push Notifications",
-                    subtitle = "Remote notifications via Firebase",
+                    title = "Task Notifications",
+                    subtitle = "Local reminders and Firebase push",
                     checked = pushNotifications,
                     enabled = allPermissionsGranted,
-                    onCheckedChange = { pushNotifications = it }
+                    onCheckedChange = { checked ->
+                        pushNotifications = checked
+                        ReminderStore.setBool(context, ReminderStore.KEY_NOTIFICATIONS_ENABLED, checked)
+                        persistPreference(JSONObject().put("task_notifications", checked))
+                    }
                 )
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
                 SettingRow(
                     title = "Quiet Hours",
-                    subtitle = "Suppress notifications during sleep",
+                    subtitle = "Postpone normal reminders during sleep",
                     checked = quietHours,
                     enabled = allPermissionsGranted,
-                    onCheckedChange = { quietHours = it }
+                    onCheckedChange = { checked ->
+                        quietHours = checked
+                        val start = if (checked) "22:00" else null
+                        val end = if (checked) "06:00" else null
+                        ReminderStore.setString(context, ReminderStore.KEY_QUIET_START, start)
+                        ReminderStore.setString(context, ReminderStore.KEY_QUIET_END, end)
+                        val patch = JSONObject()
+                        patch.put("quiet_hours_start", start ?: JSONObject.NULL)
+                        patch.put("quiet_hours_end", end ?: JSONObject.NULL)
+                        persistPreference(patch)
+                    }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneSignInCard() {
+    val context = LocalContext.current
+    val repository = remember { PhoneOtpRepository(context) }
+
+    var phone by rememberSaveable { mutableStateOf("+91") }
+    var code by rememberSaveable { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var delivered by remember { mutableStateOf<PhoneOtpRepository.Delivery?>(null) }
+
+    fun sendCode() {
+        busy = true
+        status = "Asking the server for a code..."
+        repository.requestCode(phone.trim()) { result ->
+            result.onSuccess { delivery ->
+                delivered = delivery
+                repository.sendSms(delivery)
+                    .onSuccess {
+                        status = "SMS sent from this phone to ${delivery.phone}. The code is read aloud."
+                        VoiceAnnouncer.announce(context, "Your RajOS code is ${delivery.code}. I repeat: ${delivery.code}.")
+                    }
+                    .onFailure { status = "The SMS could not be sent: ${it.message}" }
+            }.onFailure { status = "Could not get a code: ${it.message}" }
+            busy = false
+        }
+    }
+
+    val smsPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) sendCode() else status = "SMS permission is needed to send the code."
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(text = "Phone Sign-in", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "This phone sends the code by SMS and reads it aloud.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            OutlinedTextField(
+                value = phone,
+                onValueChange = { phone = it },
+                label = { Text("Phone number") },
+                singleLine = true,
+                enabled = !busy,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Button(
+                onClick = {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS)
+                        == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        sendCode()
+                    } else {
+                        smsPermission.launch(Manifest.permission.SEND_SMS)
+                    }
+                },
+                enabled = !busy && phone.trim().length >= 8,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (busy) "Working..." else "Send code by SMS")
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            OutlinedTextField(
+                value = code,
+                onValueChange = { code = it },
+                label = { Text("Code from the SMS") },
+                singleLine = true,
+                enabled = !busy,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Button(
+                onClick = {
+                    busy = true
+                    status = "Checking the code..."
+                    repository.verifyCode(phone.trim(), code.trim()) { result ->
+                        result.onSuccess { user ->
+                            status = "Signed in as $user."
+                            VoiceAnnouncer.announce(context, "Code accepted. You are signed in.")
+                        }.onFailure { status = "The code was not accepted: ${it.message}" }
+                        busy = false
+                    }
+                },
+                enabled = !busy && delivered != null && code.trim().length >= 4,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Verify code")
+            }
+
+            if (status.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(text = status, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -489,26 +672,17 @@ private fun openAppSettings(context: Context) {
     context.startActivity(intent)
 }
 
-private const val PERMISSION_FOREGROUND_SERVICE = 1
 private const val PERMISSION_NOTIFICATIONS = 2
-private const val PERMISSION_SET_ALARM = 4
-private const val ALL_PERMISSIONS =
-    PERMISSION_FOREGROUND_SERVICE or PERMISSION_NOTIFICATIONS or PERMISSION_SET_ALARM
+private const val ALL_PERMISSIONS = PERMISSION_NOTIFICATIONS
 
 /**
- * Check all critical permissions and return a bitmask:
- * Bit 0 (1): Foreground service permission
+ * Check the critical permission and return a bitmask:
  * Bit 1 (2): Notification permission (POST_NOTIFICATIONS)
- * Bit 2 (4): Set alarm permission
+ * Exact-alarm access is a special setting; the app falls back to inexact alarms
+ * when it is not granted, so it does not block the UI.
  */
 private fun checkAllPermissions(context: Context): Int {
     var result = 0
-
-    if (ContextCompat.checkSelfPermission(context, Manifest.permission.FOREGROUND_SERVICE)
-        == PackageManager.PERMISSION_GRANTED
-    ) {
-        result = result or PERMISSION_FOREGROUND_SERVICE
-    }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
@@ -519,12 +693,6 @@ private fun checkAllPermissions(context: Context): Int {
     } else {
         // On older Android versions notifications are enabled by default
         result = result or PERMISSION_NOTIFICATIONS
-    }
-
-    if (ContextCompat.checkSelfPermission(context, Manifest.permission.SET_ALARM)
-        == PackageManager.PERMISSION_GRANTED
-    ) {
-        result = result or PERMISSION_SET_ALARM
     }
 
     return result

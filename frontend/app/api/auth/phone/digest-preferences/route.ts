@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
-const CHANNELS = new Set(["sms", "call", "both"]);
+const CHANNELS = new Set(["notifications", "voice", "both"]);
+const LEGACY: Record<string, string> = { sms: "notifications", call: "voice", local: "notifications" };
 
 function authHeaders(request: Request): Record<string, string> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -11,7 +12,7 @@ function authHeaders(request: Request): Record<string, string> {
   return headers;
 }
 
-// Daily task delivery settings (on/off + SMS, voice call or both).
+// Daily task delivery settings (on/off + local notification, voice, or both).
 export async function GET(request: Request) {
   try {
     const backendRes = await fetch(`${BACKEND_URL}/auth/phone/digest-preferences`, {
@@ -42,11 +43,12 @@ export async function PUT(request: Request) {
   try {
     const body = await request.json().catch(() => ({}));
     const enabled = Boolean(body.enabled);
-    const channel = String(body.channel || "both").trim().toLowerCase();
+    const requested = String(body.channel || "both").trim().toLowerCase();
+    const channel = LEGACY[requested] || requested;
 
     if (!CHANNELS.has(channel)) {
       return NextResponse.json(
-        { detail: "Channel must be one of: sms, call, both" },
+        { detail: "Channel must be one of: notifications, voice, both" },
         { status: 400 }
       );
     }

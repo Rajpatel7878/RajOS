@@ -204,7 +204,7 @@
 - Real user acceptance testing
 - Performance under load
 - Real-time streaming reliability
-- SMS notification delivery (requires Twilio/Fast2SMS keys)
+- Local notification delivery on a physical Android phone
 
 ### ❌ BLOCKED Items (Must Fix Before Release)
 - No critical blockers identified all resolved above

@@ -1,13 +1,18 @@
 package com.rajos.android
 
 import android.Manifest
+import android.app.AlarmManager
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
@@ -16,6 +21,10 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.rajos.android.network.AuthRepository
 import com.rajos.android.network.FcmTokenRegistrar
+import com.rajos.android.network.LocalNotificationService
+import com.rajos.android.network.ReminderStore
+import com.rajos.android.network.ReminderSyncRepository
+import com.rajos.android.network.VoiceAnnouncer
 import com.rajos.android.ui.AuthMode
 import com.rajos.android.ui.MainScreen
 import com.rajos.android.ui.theme.RajOSTheme
@@ -32,6 +41,8 @@ class MainActivity : AppCompatActivity() {
     private var authMode by mutableStateOf(AuthMode.LOGIN)
     private var authInProgress by mutableStateOf(false)
     private var authError by mutableStateOf<String?>(null)
+    private var syncVersion by mutableIntStateOf(0)
+    private var syncStatus by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,8 +57,9 @@ class MainActivity : AppCompatActivity() {
             authDialogVisible = true
         }
 
-        // Request critical permissions before initializing
-        requestPermissions()
+        LocalNotificationService.createNotificationChannels(this)
+        requestNotificationPermission()
+        requestExactAlarmAccess()
 
         if (FirebaseApp.getApps(this).isEmpty()) {
             Log.w("FCM", "Firebase is not configured (app/google-services.json missing); skipping FCM token retrieval")
@@ -57,21 +69,11 @@ class MainActivity : AppCompatActivity() {
         // refresh token when it has expired.
         authRepository.restoreSession { email ->
             loggedInEmail = email
-            if (email != null && FirebaseApp.getApps(this).isNotEmpty()) {
-                registerFcmToken()
-            }
-        }
-
-        // Request permission to post notifications (Android 13+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    1001
-                )
+            if (email != null) {
+                if (FirebaseApp.getApps(this).isNotEmpty()) {
+                    registerFcmToken()
+                }
+                syncReminders("startup")
             }
         }
 
@@ -84,6 +86,8 @@ class MainActivity : AppCompatActivity() {
                     authMode = authMode,
                     authInProgress = authInProgress,
                     authError = authError,
+                    syncVersion = syncVersion,
+                    syncStatus = syncStatus,
                     onLoginClicked = { openAuthDialog(AuthMode.LOGIN) },
                     onSignUpClicked = { openAuthDialog(AuthMode.SIGN_UP) },
                     onAuthModeChange = { mode ->
@@ -99,7 +103,7 @@ class MainActivity : AppCompatActivity() {
                             authError = null
                         }
                     },
-                    onConnectClicked = { handleConnect() },
+                    onConnectClicked = { syncReminders("manual") },
                     onLogoutClicked = { handleLogout() }
                 )
             }
@@ -108,6 +112,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         AuthRepository.onSessionExpired = null
+        VoiceAnnouncer.shutdown()
         super.onDestroy()
     }
 
@@ -122,7 +127,7 @@ class MainActivity : AppCompatActivity() {
         FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
             if (task.isSuccessful) {
                 val token = task.result
-                Log.d("FCM", "FCM Token: $token")
+                Log.d("FCM", "FCM token retrieved")
                 FcmTokenRegistrar.register(this, token)
             } else {
                 Log.d("FCM", "FCM token retrieval failed")
@@ -148,10 +153,10 @@ class MainActivity : AppCompatActivity() {
             result.onSuccess { signedInEmail ->
                 loggedInEmail = signedInEmail
                 authDialogVisible = false
-                // Re-send the FCM token so the backend attaches it to this user
                 if (FirebaseApp.getApps(this).isNotEmpty()) {
                     registerFcmToken()
                 }
+                syncReminders("login")
             }.onFailure { error ->
                 authError = error.message ?: "Authentication failed"
             }
@@ -163,27 +168,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestPermissions() {
-        // Request foreground service permission for reminders
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.FOREGROUND_SERVICE)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.FOREGROUND_SERVICE),
-                1000
-            )
+    /** Request permission to post notifications (Android 13+). */
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    1001
+                )
+            }
         }
+    }
 
-        // Request SET_ALARM permission for scheduled reminders
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SET_ALARM)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.SET_ALARM),
-                1002
-            )
+    /** Ask for exact-alarm access where Android requires it. Falls back to inexact alarms. */
+    private fun requestExactAlarmAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val alarmManager = getSystemService(AlarmManager::class.java)
+            if (!alarmManager.canScheduleExactAlarms()) {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                    )
+                } catch (e: Exception) {
+                    Log.w("Permissions", "Could not open exact alarm settings: ${e.message}")
+                }
+            }
         }
     }
 
@@ -193,37 +207,40 @@ class MainActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        when (requestCode) {
-            1000 -> {
-                // Foreground service permission
-                if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                    Log.d("Permissions", "Foreground service permission granted")
-                }
-            }
-            1001 -> {
-                // Notification permission
-                if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                    Log.d("Permissions", "Notification permission granted")
-                    permissionsGranted = true
-                }
-            }
-            1002 -> {
-                // Set alarm permission
-                if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                    Log.d("Permissions", "Set alarm permission granted")
-                }
+        if (requestCode == 1001) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                Log.d("Permissions", "Notification permission granted")
+                permissionsGranted = true
+            } else {
+                Log.d("Permissions", "Notification permission denied")
             }
         }
     }
 
-    private fun handleConnect() {
-        // TODO: Implement device connection flow
-        Log.d("MainActivity", "Connect device clicked")
+    private fun syncReminders(reason: String) {
+        if (loggedInEmail == null) return
+        syncStatus = "Syncing…"
+        ReminderSyncRepository.syncAsync(this) { result ->
+            syncStatus = if (result.success) {
+                "Synced ${result.reminderCount} reminder(s)"
+            } else {
+                "Offline: using saved reminders"
+            }
+            syncVersion += 1
+            Log.d("MainActivity", "Reminder sync ($reason): ${result.message}")
+        }
     }
 
     private fun handleLogout() {
         authRepository.logout()
+        // Remove the previous user's local reminders and alarms.
+        ReminderStore.loadReminders(this).forEach {
+            LocalNotificationService.cancelReminder(this, it.id)
+        }
+        ReminderStore.saveReminders(this, emptyList())
         loggedInEmail = null
+        syncStatus = null
+        syncVersion += 1
         Log.d("MainActivity", "Signed out")
     }
 }
