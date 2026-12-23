@@ -138,7 +138,14 @@ from app.routers.notifications import router as notifications_router
 from app.models.push_subscription import PushSubscription  # ensure table created
 app.include_router(notifications_router)
 
+# Jarvis Personal Assistant / Reminder Agent API
+from app.routers import assistant_v2
+app.include_router(assistant_v2.router)
+from app.models.reminder import Reminder  # noqa: F401 - ensure table is created
+from app.models.reminder_preference import ReminderPreference  # noqa: F401
+
 from app.services.phone_digest_scheduler import daily_digest_scheduler
+from app.services.reminder_engine import get_reminder_engine
 
 # Create every table after all routers (and their models) are imported. Doing
 # this earlier left tables out of a fresh database, which broke chat with
@@ -147,10 +154,14 @@ Base.metadata.create_all(bind=engine)
 
 
 @app.on_event("startup")
-async def _start_phone_digest_scheduler():
+async def _start_background_services():
     daily_digest_scheduler.start()
+    get_reminder_engine().start()
 
 
 @app.on_event("shutdown")
-async def _stop_phone_digest_scheduler():
-    daily_digest_scheduler.stop()
+async def _stop_background_services():
+    try:
+        get_reminder_engine().stop()
+    finally:
+        daily_digest_scheduler.stop()

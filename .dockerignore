@@ -1,0 +1,50 @@
+# Docker ignore file for RajOS V2 backend
+# Exclude development and temporary files from the Docker build context
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+*.dist-info/
+.env
+.env.local
+.env.*.local
+.bin/
+venv/
+.venv/
+venv/**/
+
+# Database
+rajos.db
+*.db
+
+# Docker
+.dockerignore
+Dockerfile
+
+# IDE and editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log
+logs/
+
+# Testing
+.pytest_cache/
+tests/
+__tests__/
+/tmp/*
+
+# Build output
+/*
+
+!/app
+!/app/**
+!/requirements.txt
+!.dockerignore
+!/Dockerfile

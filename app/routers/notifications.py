@@ -43,6 +43,11 @@ class FCMTokenRequest(BaseModel):
     token: str  # FCM registration token
 
 
+class SendTestRequest(BaseModel):
+    title: str = "RajOS Test Notification"
+    body: str = "This is a test notification from RajOS."
+
+
 # Endpoints
 
 @router.post("/subscribe")

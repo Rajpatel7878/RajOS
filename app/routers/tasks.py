@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -8,7 +9,9 @@ from app.models.task import Task
 from app.schemas.task_schema import TaskCreate, TaskUpdate
 from app.security.dependencies import get_current_user
 from app.models.user import User
+from app.services.reminder_engine import get_reminder_engine
 
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
@@ -19,6 +22,15 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def _safe_reminder_hook(func, *args, **kwargs):
+    """Reminder hooks must not break existing task CRUD."""
+    try:
+        return func(*args, **kwargs)
+    except Exception as exc:
+        logger.error("Reminder hook failed: %s", exc, exc_info=True)
+        return None
 
 
 @router.post("/")
@@ -35,6 +47,8 @@ def create_task(
         user_id=user.id,
     )
     db.add(new_task)
+    db.flush()
+    _safe_reminder_hook(get_reminder_engine().on_task_created, db, new_task)
     db.commit()
     db.refresh(new_task)
 
@@ -129,15 +143,23 @@ def update_task(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
-    if update.title is not None:
-        task.title = update.title
-    if update.description is not None:
-        task.description = update.description
-    if update.priority is not None:
-        task.priority = update.priority
-    if update.due_date is not None:
-        task.due_date = update.due_date
+    fields = update.model_dump(exclude_unset=True)
+    old_due = task.due_date
+    old_priority = task.priority
 
+    if "title" in fields and fields["title"] is not None:
+        task.title = fields["title"]
+    if "description" in fields and fields["description"] is not None:
+        task.description = fields["description"]
+    if "priority" in fields and fields["priority"] is not None:
+        task.priority = fields["priority"]
+    if "due_date" in fields:
+        task.due_date = fields["due_date"]
+
+    db.flush()
+    _safe_reminder_hook(
+        get_reminder_engine().on_task_updated, db, task, old_due, old_priority
+    )
     db.commit()
     db.refresh(task)
     return task
@@ -157,6 +179,8 @@ def complete_task(
 
     task.completed = True
     task.completed_at = datetime.utcnow()
+    db.flush()
+    _safe_reminder_hook(get_reminder_engine().on_task_completed, db, task.id, user.id)
     db.commit()
     db.refresh(task)
 
@@ -197,6 +221,12 @@ def toggle_task(
 
     task.completed = not task.completed
     task.completed_at = datetime.utcnow() if task.completed else None
+    db.flush()
+    engine = get_reminder_engine()
+    if task.completed:
+        _safe_reminder_hook(engine.on_task_completed, db, task.id, user.id)
+    else:
+        _safe_reminder_hook(engine.on_task_reopened, db, task)
     db.commit()
     db.refresh(task)
 
@@ -220,6 +250,7 @@ def delete_task(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
+    _safe_reminder_hook(get_reminder_engine().on_task_deleted, db, task.id, user.id)
     db.delete(task)
     db.commit()
     return {"message": "Task deleted"}

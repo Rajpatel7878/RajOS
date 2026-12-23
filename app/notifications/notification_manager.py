@@ -1,36 +1,22 @@
-from app.notifications.sms_service import SMSService
 from app.notifications.push_service import PushService
 
 
 class NotificationManager:
+    """Legacy notification helper.
 
+    SMS delivery was removed. Reminders are delivered as local Android
+    notifications (with optional local TextToSpeech) and by push/FCM.
+    """
 
     def __init__(self):
-
-        self.sms = SMSService()
         self.push = PushService()
 
-
-    def send_task_reminder(
-        self,
-        user,
-        message
-    ):
-
-        if not user.notifications_enabled:
-            return {
-                "status": "notifications disabled"
-            }
-
-
+    def send_task_reminder(self, user, message):
+        if not getattr(user, "notifications_enabled", False):
+            return {"status": "notifications disabled"}
         return {
-            "sms": self.sms.send_sms(
-                user.phone_number,
-                message
-            ),
-
             "push": self.push.send_notification(
-                user.device_id,
+                getattr(user, "device_id", None),
                 message
             )
         }

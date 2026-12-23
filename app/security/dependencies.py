@@ -87,3 +87,66 @@ def get_current_user(
         db.refresh(user)
 
     return user
+
+
+def _decode_bearer_token(token: str) -> str:
+    """Return the user email from a JWT, or raise 401."""
+    secret_key = os.getenv("SECRET_KEY")
+    if not secret_key:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication is not configured",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        payload = jwt.decode(token, secret_key, algorithms=[ALGORITHM])
+    except ExpiredSignatureError:
+        logger.info("Rejected expired bearer token")
+        raise HTTPException(
+            status_code=401,
+            detail="Token expired",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    except (JWTError, ValueError):
+        logger.info("Rejected invalid bearer token")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid authentication token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if payload.get("type") == "refresh":
+        raise HTTPException(
+            status_code=401,
+            detail="Refresh token cannot be used for authentication",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    email = payload.get("sub")
+    if not email:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid authentication token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return email
+
+
+def get_current_user_strict(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db),
+) -> User:
+    """Require a valid JWT access token. Never falls back to a default user."""
+    if not credentials or not credentials.credentials:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    email = _decode_bearer_token(credentials.credentials)
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="User account no longer exists",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user

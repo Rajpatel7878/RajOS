@@ -41,3 +41,9 @@ class Task(Base):
         "User",
         back_populates="tasks"
     )
+
+    reminders = relationship(
+        "Reminder",
+        back_populates="task",
+        cascade="all, delete-orphan"
+    )

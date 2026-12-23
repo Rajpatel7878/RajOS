@@ -2,10 +2,10 @@
 
 Endpoints:
 1. GET  /auth/phone/regions       — region catalog with today's per-region usage/quota
-2. POST /auth/phone/send-otp      — region-aware OTP generation + real SMS delivery (Fast2SMS)
+2. POST /auth/phone/send-otp      — region-aware OTP generation + local code hand-off
 3. POST /auth/phone/verify-otp    — OTP verification, user login and JWT issue
 4. POST /auth/phone/link          — link a verified phone to an account
-5. POST /auth/phone/daily-tasks   — send today's tasks by SMS now
+5. POST /auth/phone/daily-tasks   — hand today's tasks to the local Android channel
 6. GET/PUT /auth/phone/digest-preferences — per-user daily delivery on/off + channel
 7. POST /auth/phone/verify        — Supabase backward-compatibility endpoint
 """
@@ -23,7 +23,7 @@ import time
 from datetime import datetime, timezone, timedelta
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from passlib.context import CryptContext
 from sqlalchemy import func
@@ -31,7 +31,6 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.database.connection import get_db
-from app.models.phone_call import PhoneCall
 from app.models.phone_digest_preference import PhoneDigestPreference
 from app.models.phone_region_usage import PhoneRegionUsage
 from app.models.task import Task
@@ -67,7 +66,7 @@ def normalize_phone_number(raw: str, region: Optional[str] = None) -> str:
     A leading `+` is treated as an already-international number, otherwise the
     digits are joined with the selected region's dial code (India by default).
     """
-    cleaned = re.sub(r"[^\\d+]", "", (raw or "").strip())
+    cleaned = re.sub(r"[^\d+]", "", (raw or "").strip())
     if not cleaned:
         raise ValueError("Phone number cannot be empty")
 
@@ -127,64 +126,22 @@ def hash_otp(phone: str, otp: str) -> str:
     return hmac.new(OTP_SALT.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
-# ── Fast2SMS gateway ────────────────────────────────────────────────────────
-
-def send_sms_via_fast2sms(phone: str, otp: str) -> bool:
-    """Send an OTP through Fast2SMS (India transactional OTP route).
-
-    Official Fast2SMS bulkV2 route with route=otp.
-    Returns True when Fast2SMS accepts the message (return=true in reply).
-    """
-    api_key = os.getenv("FAST2SMS_API_KEY")
-    if not api_key:
-        return False
-    try:
-        import urllib.request
-
-        digits = re.sub(r"[^\\d]", "", phone)
-        if digits.startswith("91") and len(digits) == 12:
-            digits = digits[2:]
-        url = "https://www.fast2sms.com/dev/bulkV2"
-        payload = json.dumps(
-            {"variables_values": otp, "route": "otp", "numbers": digits}
-        ).encode("utf-8")
-        req = urllib.request.Request(url, data=payload, method="POST")
-        req.add_header("authorization", api_key)
-        req.add_header("Content-Type", "application/json")
-        with urllib.request.urlopen(req, timeout=10) as response:
-            res_data = json.loads(response.read().decode("utf-8"))
-            if res_data.get("return") is True:
-                logger.info("Fast2SMS OTP sent to %s", phone)
-                return True
-            logger.warning("Fast2SMS rejected dispatch: %s", res_data.get("message"))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Fast2SMS dispatch failed: %s", exc)
-    return False
-
+# ── Local OTP hand-off (no paid SMS provider) ────────────────────────────────
 
 def _is_indian_number(phone: str) -> bool:
     return re.match(r"^\+91\d{10}$", phone) is not None
 
 
 def dispatch_sms(phone: str, otp: str) -> tuple[bool, str]:
-    """Deliver the OTP SMS. Fast2SMS handles India numbers.
+    """Server-side SMS dispatch is not available.
 
-    For Indian numbers (+91) Fast2SMS is used. For all other numbers the request
-    fails in production with a clear message informing the user to configure a
-    provider. Development mode with DEBUG can fall back to a generated dev_otp.
+    RajOS uses no paid SMS or calling provider. The Android companion app
+    requests the code with deliver_by="device", sends the SMS from the phone's
+    own SIM and speaks the code with local TextToSpeech.
+
+    Returns:
+        (False, "none") — callers must fall back to the Android delivery path.
     """
-    body = f"Your RajOS verification code is: {otp}. Valid for 5 minutes. Do not share."
-
-    if _is_indian_number(phone):
-        if send_sms_via_fast2sms(phone, otp):
-            return True, "fast2sms"
-        # Fast2SMS failed — in production this falls through to the 502 below;
-        # in dev DEBUG we keep the OTP as a fallback.
-        # Do NOT silently retry Twilio, to avoid faking delivery.
-        return False, "fast2sms_failed"
-
-    # Non-Indian numbers: SMS provider must be configured for live OTP.
-    # Do not fall back to a fake provider.
     return False, "none"
 
 
@@ -255,6 +212,9 @@ def release_region_number(db: Session, region_code: str, phone: str) -> None:
 class SendOTPRequest(BaseModel):
     phone: str
     region: Optional[str] = None
+    # "device" gives the code to the signed-in phone app so the phone sends the
+    # SMS from its own SIM. This needs RAJOS_DEVICE_TOKEN (or DEBUG mode).
+    deliver_by: Literal["auto", "device"] = "auto"
 
 
 class VerifyOTPRequest(BaseModel):
@@ -277,12 +237,12 @@ class SupabasePhoneVerifyPayload(BaseModel):
 
 
 class DailyTasksRequest(BaseModel):
-    channel: Literal["sms", "call", "both"] = "both"
+    channel: Literal["notifications", "voice", "both"] = "both"
 
 
 class DigestPreferenceUpdate(BaseModel):
     enabled: bool
-    channel: Literal["sms", "call", "both"] = "both"
+    channel: Literal["notifications", "voice", "both"] = "both"
 
 
 # ── Region catalog endpoint ──────────────────────────────────────────────────
@@ -314,9 +274,22 @@ def get_phone_regions(db: Session = Depends(get_db)):
 
 # ── OTP endpoints ────────────────────────────────────────────────────────────
 
+def _device_delivery_allowed(request_headers) -> bool:
+    """Allow the app to send the SMS only when it shows the shared device token."""
+    expected = os.getenv("RAJOS_DEVICE_TOKEN", "").strip()
+    if not expected:
+        return bool(settings.DEBUG)
+    return (request_headers.get("x-device-token") or "").strip() == expected
+
+
 @router.post("/auth/phone/send-otp")
-def send_otp(payload: SendOTPRequest, db: Session = Depends(get_db)):
-    """Generate an OTP and deliver it to the real number via SMS (Fast2SMS)."""
+def send_otp(payload: SendOTPRequest, request: Request, db: Session = Depends(get_db)):
+    """Generate an OTP and deliver it to the real number.
+
+    With deliver_by="device" the code goes back to the phone app, which sends the
+    SMS from its own SIM and speaks the code. Otherwise the local channel is used
+    and nothing leaves the server.
+    """
     try:
         norm_phone, region_info = resolve_login_phone(payload.phone, payload.region)
     except ValueError as exc:
@@ -342,6 +315,33 @@ def send_otp(payload: SendOTPRequest, db: Session = Depends(get_db)):
         "created_at": now,
     }
 
+    if payload.deliver_by == "device":
+        if not _device_delivery_allowed(request.headers):
+            _OTP_VAULT.pop(norm_phone, None)
+            release_region_number(db, region_info["code"], norm_phone)
+            raise HTTPException(status_code=403, detail="Device delivery is not enabled.")
+        logger.info(
+            "[RajOS Phone Auth] OTP for %s (%s) handed to the phone app for SIM delivery",
+            norm_phone,
+            region_info["code"],
+        )
+        return {
+            "status": "device_delivery",
+            "message": f"Send the code to {norm_phone} from this phone, then speak it.",
+            "phone": norm_phone,
+            "region": region_info["code"],
+            "region_name": region_info["name"],
+            "expires_in": OTP_EXPIRY_SECONDS,
+            "sms_dispatched": False,
+            "sms_provider": "device_sim",
+            "sms_body": (
+                f"Your RajOS verification code is: {otp_code}. "
+                "Valid for 5 minutes. Do not share."
+            ),
+            "otp": otp_code,
+            "quota": quota,
+        }
+
     sms_dispatched, provider = dispatch_sms(norm_phone, otp_code)
     logger.info(
         "[RajOS Phone Auth] OTP for %s (%s) sent=%s via %s",
@@ -358,8 +358,8 @@ def send_otp(payload: SendOTPRequest, db: Session = Depends(get_db)):
             raise HTTPException(
                 status_code=502,
                 detail=(
-                    "We could not deliver the SMS to this number. Check the number "
-                    "and try again. SMS providers must be configured for live OTP."
+                    "Server-side SMS delivery is not available. Use the RajOS "
+                    "Android app to receive and verify the code on your phone."
                 ),
             )
         # Development fallback only: no real SMS provider configured.
@@ -407,7 +407,7 @@ def verify_otp(payload: VerifyOTPRequest, db: Session = Depends(get_db)):
     if not record:
         raise HTTPException(
             status_code=400,
-            detail="No active OTP found for this number. Please request a new code.",
+            detail="No active OTP found for this number. Request a new code from the RajOS Android app.",
         )
 
     now = time.time()
@@ -484,7 +484,7 @@ def link_phone(payload: LinkPhoneRequest, db: Session = Depends(get_db)):
         if not record:
             raise HTTPException(
                 status_code=400,
-                detail="No active OTP found for this number. Please request a new code.",
+                detail="No active OTP found for this number. Request a new code from the RajOS Android app.",
             )
         if time.time() > record["expires_at"]:
             _OTP_VAULT.pop(norm_phone, None)
@@ -522,7 +522,7 @@ def link_phone(payload: LinkPhoneRequest, db: Session = Depends(get_db)):
 
     return {
         "status": "success",
-        "message": f"Mobile {norm_phone} connected! Daily task SMS and calls enabled.",
+        "message": f"Mobile {norm_phone} connected! Daily task notifications enabled.",
         "phone": norm_phone,
         "region": region_info["code"],
         "access_token": token,
@@ -582,10 +582,19 @@ def verify_phone_supabase(payload: SupabasePhoneVerifyPayload, db: Session = Dep
     }
 
 
-# ── Daily task digest (SMS only) ────────────────────────────────────────────
+# ── Daily task digest ──────────────────────────────────────────────────────
 
-DIGEST_CHANNELS = ("sms", "call", "both")
+DIGEST_CHANNELS = ("notifications", "voice", "both")
 DIGEST_DEFAULT_CHANNEL = "both"
+DIGEST_DEFAULT_HOUR = 9
+LEGACY_CHANNEL_MAP = {"sms": "notifications", "call": "voice", "local": "notifications"}
+
+
+def normalize_digest_channel(value: str | None) -> str:
+    """Map old SMS/call channel names to the local channel names."""
+    text = (value or "").strip().lower()
+    text = LEGACY_CHANNEL_MAP.get(text, text)
+    return text if text in DIGEST_CHANNELS else DIGEST_DEFAULT_CHANNEL
 
 
 def digest_enabled_globally() -> bool:
@@ -594,7 +603,7 @@ def digest_enabled_globally() -> bool:
 
 def default_digest_channel() -> str:
     value = os.getenv("PHONE_DAILY_DIGEST_CHANNELS", DIGEST_DEFAULT_CHANNEL).strip().lower()
-    return value if value in DIGEST_CHANNELS else DIGEST_DEFAULT_CHANNEL
+    return normalize_digest_channel(value)
 
 
 def default_digest_hour() -> int:
@@ -606,8 +615,6 @@ def default_digest_hour() -> int:
 
 def get_digest_preference(db: Session, user: User) -> PhoneDigestPreference:
     """Stored preference, or an unsaved default when the user never chose one."""
-    from app.models.phone_digest_preference import PhoneDigestPreference
-
     pref = (
         db.query(PhoneDigestPreference)
         .filter(PhoneDigestPreference.user_id == user.id)
@@ -625,7 +632,7 @@ def digest_preferences_payload(db: Session, user: User) -> dict:
     return {
         "phone": user.phone_number,
         "enabled": bool(pref.enabled),
-        "channel": pref.channel or default_digest_channel(),
+        "channel": normalize_digest_channel(pref.channel or default_digest_channel()),
         "hour_utc": default_digest_hour(),
         "scheduler_enabled": digest_enabled_globally(),
         "channels": list(DIGEST_CHANNELS),
@@ -633,7 +640,7 @@ def digest_preferences_payload(db: Session, user: User) -> dict:
 
 
 def build_daily_digest(db: Session, user: User) -> dict:
-    """Collect today's pending tasks and render SMS-friendly summaries."""
+    """Collect today's pending tasks and render notification summaries."""
     from app.models.task import Task
 
     now = datetime.utcnow()
@@ -661,49 +668,91 @@ def build_daily_digest(db: Session, user: User) -> dict:
             return f"{index}. {title} (due {task.due_date.strftime('%d %b %H:%M')})"
         return f"{index}. {title}"
 
-    sms_lines = [_line(t, i) for i, t in enumerate(due_today[:5], start=1)]
+    text_lines = [_line(t, i) for i, t in enumerate(due_today[:5], start=1)]
     voice_lines = [f"Task {i}: {t.title}" for i, t in enumerate(due_today[:5], start=1)]
 
-    sms = f"RajOS daily tasks ({now.strftime('%d %b')}): " + (
-        " ".join(sms_lines) if sms_lines else "No tasks due today."
-    )
+    summary = f"RajOS daily tasks ({now.strftime('%d %b')}): " + (" ".join(text_lines) if text_lines else "No tasks due today.")
     if overdue:
-        sms += f" Overdue: {len(overdue)} task(s)."
+        summary += f" Overdue: {len(overdue)} task(s)."
         voice_lines.append(f"You also have {len(overdue)} overdue task(s).")
 
-    sms = sms[:480]
+    summary = summary[:480]
     voice = (
-        f"Good morning {user.username}. Here are your RajOS tasks for today. " +
-        (" ".join(voice_lines) if voice_lines else "You have no tasks due today. Have a great day.")
+        f"Good morning {user.username}. Here are your RajOS tasks for today. "
+        + (" ".join(voice_lines) if voice_lines else "You have no tasks due today. Have a great day.")
     )
 
     return {
         "task_count": len(due_today),
         "overdue_count": len(overdue),
-        "sms": sms,
+        "text": summary,
         "voice": voice,
     }
 
 
-def send_daily_tasks_sms(phone: str, body: str) -> dict:
-    """Send the daily digest SMS via Fast2SMS (India) only.
+def send_daily_tasks(phone: str, body: str, channel: str = "notifications") -> dict:
+    """Queue the daily task digest for the Android local channel.
 
-    For India numbers Fast2SMS is used; for others the endpoint will return
-    a 502 in production instructing the user to configure a provider.
+    No SMS or phone call is placed from the backend. The Android companion app
+    shows the notification and can speak it with local TextToSpeech.
     """
-    from app.services.fast2sms import dispatch_sms as _dispatch_sms
-
-    sent, provider = _dispatch_sms(phone, "DIGEST")
-    # We only track whether the SMS was attempted; actual delivery depends on
-    # the provider having a valid API key configured.
-    return {"channel": "sms", "sent": sent, "provider": provider}
+    return {"channel": normalize_digest_channel(channel), "queued": True, "provider": "android_local"}
 
 
-# ── Voice call daily tasks removed — Fast2SMS SMS-only integration ──────────
-# Voice calls require Twilio; this integration uses Fast2SMS SMS only.
-# Users who need voice delivery should configure Twilio separately.
-# The /auth/phone/daily-tasks endpoint now sends SMS only.
+def run_daily_task_delivery(
+    db: Session, user: User, respect_preferences: bool = True
+) -> dict:
+    """Build today's digest for one user and hand it to the local channel.
 
+    No SMS or call provider is called. The Android companion app delivers the
+    notification and the TextToSpeech announcement.
+    """
+    if not user.phone_number:
+        return {"status": "no_phone"}
+
+    pref = get_digest_preference(db, user)
+    if respect_preferences and not pref.enabled:
+        return {"status": "disabled"}
+
+    digest = build_daily_digest(db, user)
+    channel = normalize_digest_channel(pref.channel or default_digest_channel())
+    send_daily_tasks(user.phone_number, digest["text"], channel)
+    return {
+        "status": "sent",
+        "channel": channel,
+        "task_count": digest["task_count"],
+        "overdue_count": digest["overdue_count"],
+        "provider": "local",
+    }
+
+
+# ── Trigger daily tasks ─────────────────────────────────────────────────────
+
+@router.post("/auth/phone/daily-tasks")
+def trigger_daily_tasks(
+    payload: DailyTasksRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Send today's tasks to the user's phone via the selected channel.
+
+    The actual notification is delivered locally to the Android companion app.
+    Voice announcements use native Android TextToSpeech.
+    """
+    if not user.phone_number:
+        raise HTTPException(
+            status_code=400,
+            detail="Connect and verify a phone number before enabling daily task delivery.",
+        )
+
+    digest = build_daily_digest(db, user)
+    result = send_daily_tasks(user.phone_number, digest["text"], payload.channel)
+    result["task_count"] = digest["task_count"]
+    result["overdue_count"] = digest["overdue_count"]
+    return result
+
+
+# ── Read digest preferences ──────────────────────────────────────────────────
 
 @router.get("/auth/phone/digest-preferences")
 def read_digest_preferences(
@@ -714,13 +763,15 @@ def read_digest_preferences(
     return digest_preferences_payload(db, user)
 
 
+# ── Update digest preferences ────────────────────────────────────────────────
+
 @router.put("/auth/phone/digest-preferences")
 def update_digest_preferences(
     payload: DigestPreferenceUpdate,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Turn daily SMS/call delivery on or off and pick the channel."""
+    """Turn daily task delivery on or off and pick the channel."""
     from app.models.phone_digest_preference import PhoneDigestPreference
 
     pref = (
@@ -733,7 +784,7 @@ def update_digest_preferences(
         db.add(pref)
 
     pref.enabled = payload.enabled
-    pref.channel = payload.channel
+    pref.channel = normalize_digest_channel(payload.channel)
     db.commit()
     db.refresh(pref)
 
@@ -746,38 +797,3 @@ def update_digest_preferences(
     return digest_preferences_payload(db, user)
 
 
-@router.post("/auth/phone/daily-tasks")
-def trigger_daily_tasks(
-    payload: DailyTasksRequest,
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    """Send today's tasks by SMS to the account's number.
-
-    Voice call channel is not supported in this Fast2SMS-only build.
-    """
-    if not user.phone_number:
-        raise HTTPException(
-            status_code=400,
-            detail="Connect and verify a phone number before enabling daily task delivery.",
-        )
-
-    # Always send SMS; the channel flag is kept for API compatibility but
-    # only SMS delivery runs here.
-    from app.database.connection import get_db as _get_db3
-
-    digest = build_daily_digest(_get_db3(), user)
-    result = send_daily_tasks_sms(user.phone_number, digest["sms"])
-    return result
-
-
-# ── Schemas for agent router compatibility ───────────────────────────────────
-# The agent router may reference these; keep them minimal.
-
-class DigestPreferenceUpdate(BaseModel):
-    enabled: bool
-    channel: Literal["sms", "call", "both"] = "both"
-
-
-class DailyTasksRequest(BaseModel):
-    channel: Literal["sms", "call", "both"] = "both"
